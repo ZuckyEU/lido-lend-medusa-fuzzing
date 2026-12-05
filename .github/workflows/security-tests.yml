@@ -62,9 +62,11 @@ jobs:
           fi
       - name: Run Halmos
         working-directory: lend-markets
+        env:
+          HALMOS_ALLOW_DOWNLOAD: "1"
         run: |
           set -o pipefail
-          halmos --contract LidoLendHalmosMathTest --loop 3 --solver-timeout-assertion 10000 --solver-timeout-branching 10000 2>&1 | tee halmos-lend-markets.txt || true
+          timeout 100m halmos --solver cvc5-int --contract LidoLendHalmosMathTest --loop 3 --solver-timeout-assertion 10000 --solver-timeout-branching 10000 2>&1 | tee halmos-lend-markets.txt || true
       - name: Summarize Halmos
         working-directory: lend-markets
         run: python3 ../harness/scripts/halmos_summary.py halmos-lend-markets.txt
@@ -269,9 +271,11 @@ jobs:
           fi
       - name: Run Halmos
         working-directory: lend
+        env:
+          HALMOS_ALLOW_DOWNLOAD: "1"
         run: |
           set -o pipefail
-          halmos --contract LendCoreHalmosMathTest --loop 3 --solver-timeout-assertion 10000 --solver-timeout-branching 10000 2>&1 | tee halmos-lend.txt || true
+          timeout 100m halmos --solver cvc5-int --contract LendCoreHalmosMathTest --loop 3 --solver-timeout-assertion 10000 --solver-timeout-branching 10000 2>&1 | tee halmos-lend.txt || true
       - name: Summarize Halmos
         working-directory: lend
         run: python3 ../harness/scripts/halmos_summary.py halmos-lend.txt
@@ -476,9 +480,11 @@ jobs:
           fi
       - name: Run Halmos
         working-directory: lend-irm
+        env:
+          HALMOS_ALLOW_DOWNLOAD: "1"
         run: |
           set -o pipefail
-          halmos --contract LendIrmHalmosTest --loop 3 --solver-timeout-assertion 10000 --solver-timeout-branching 10000 2>&1 | tee halmos-lend-irm.txt || true
+          timeout 100m halmos --solver cvc5-int --contract LendIrmHalmosTest --loop 3 --solver-timeout-assertion 10000 --solver-timeout-branching 10000 2>&1 | tee halmos-lend-irm.txt || true
       - name: Summarize Halmos
         working-directory: lend-irm
         run: python3 ../harness/scripts/halmos_summary.py halmos-lend-irm.txt
