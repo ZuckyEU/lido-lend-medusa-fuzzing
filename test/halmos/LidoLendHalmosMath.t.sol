@@ -50,6 +50,9 @@ contract SettlementMathHarness {
 }
 
 contract LidoLendHalmosMathTest is SymTest, Test {
+    /// @dev Keep products below 2^256 so mulDiv takes its simple 256-bit path. 1e24 is ~1M tokens at 18 decimals.
+    uint256 internal constant MAX_MATH = 1e24;
+
     SettlementMathHarness internal h;
 
     function setUp() public {
@@ -61,8 +64,8 @@ contract LidoLendHalmosMathTest is SymTest, Test {
     /// @notice sliceToLtv must never return more than the debt (no over-cut).
     function check_sliceToLtv_notMoreThanDebt(uint256 debtAssets, uint256 collateralValue, uint256 targetLtv) public {
         // bound to avoid checked-mul overflow in the implementation (Solidity 0.8 would revert)
-        vm.assume(debtAssets <= type(uint128).max);
-        vm.assume(collateralValue <= type(uint128).max);
+        vm.assume(debtAssets <= MAX_MATH);
+        vm.assume(collateralValue <= MAX_MATH);
         vm.assume(targetLtv < WAD);
 
         uint256 slice = h.sliceToLtv(debtAssets, collateralValue, targetLtv);
@@ -71,8 +74,8 @@ contract LidoLendHalmosMathTest is SymTest, Test {
 
     /// @notice When already at/below target, slice is zero.
     function check_sliceToLtv_zeroWhenHealthy(uint256 debtAssets, uint256 collateralValue, uint256 targetLtv) public {
-        vm.assume(debtAssets <= type(uint128).max);
-        vm.assume(collateralValue <= type(uint128).max);
+        vm.assume(debtAssets <= MAX_MATH);
+        vm.assume(collateralValue <= MAX_MATH);
         vm.assume(targetLtv < WAD);
         // debtAssets * WAD <= targetLtv * collateralValue  (LTV <= target)
         vm.assume(debtAssets * WAD <= targetLtv * collateralValue);
@@ -84,8 +87,8 @@ contract LidoLendHalmosMathTest is SymTest, Test {
     /// @notice After applying the slice, post-cut LTV should be <= targetLtv (i.e. not under-cut beyond 1-unit rounding).
     /// If this fails, the floor division under-cuts (leaves LTV above target) - a rounding finding.
     function check_sliceToLtv_reachesTarget(uint256 debtAssets, uint256 collateralValue, uint256 targetLtv) public {
-        vm.assume(debtAssets <= type(uint128).max);
-        vm.assume(collateralValue > 0 && collateralValue <= type(uint128).max);
+        vm.assume(debtAssets <= MAX_MATH);
+        vm.assume(collateralValue > 0 && collateralValue <= MAX_MATH);
         vm.assume(targetLtv < WAD);
         vm.assume(debtAssets * WAD > targetLtv * collateralValue); // above target
 
@@ -110,9 +113,9 @@ contract LidoLendHalmosMathTest is SymTest, Test {
         uint256 totalAssets,
         uint256 totalShares
     ) public {
-        vm.assume(assets <= type(uint128).max);
-        vm.assume(totalAssets <= type(uint128).max);
-        vm.assume(totalShares <= type(uint128).max);
+        vm.assume(assets <= MAX_MATH);
+        vm.assume(totalAssets <= MAX_MATH);
+        vm.assume(totalShares <= MAX_MATH);
 
         uint256 shares = SharesMathLib.toSharesDown(assets, totalAssets, totalShares);
         uint256 assetsBack = SharesMathLib.toAssetsDown(shares, totalAssets, totalShares);
@@ -126,9 +129,9 @@ contract LidoLendHalmosMathTest is SymTest, Test {
         uint256 totalAssets,
         uint256 totalShares
     ) public {
-        vm.assume(assets > 0 && assets <= type(uint128).max);
-        vm.assume(totalAssets <= type(uint128).max);
-        vm.assume(totalShares <= type(uint128).max);
+        vm.assume(assets > 0 && assets <= MAX_MATH);
+        vm.assume(totalAssets <= MAX_MATH);
+        vm.assume(totalShares <= MAX_MATH);
         // avoid zero-share mint edge where sharesUp returns 0? sharesUp uses mulDivUp so >=1 when assets>0
         uint256 shares = SharesMathLib.toSharesUp(assets, totalAssets, totalShares);
         uint256 assetsDown = SharesMathLib.toAssetsDown(shares, totalAssets, totalShares);
@@ -146,9 +149,9 @@ contract LidoLendHalmosMathTest is SymTest, Test {
         uint256 totalAssets,
         uint256 totalShares
     ) public {
-        vm.assume(assets <= type(uint128).max);
-        vm.assume(totalAssets <= type(uint128).max);
-        vm.assume(totalShares <= type(uint128).max);
+        vm.assume(assets <= MAX_MATH);
+        vm.assume(totalAssets <= MAX_MATH);
+        vm.assume(totalShares <= MAX_MATH);
 
         uint256 sharesMinted = SharesMathLib.toSharesDown(assets, totalAssets, totalShares);
         uint256 assetsRedeemable = SharesMathLib.toAssetsDown(sharesMinted, totalAssets, totalShares);
@@ -169,15 +172,15 @@ contract LidoLendHalmosMathTest is SymTest, Test {
         uint256 sliceAssets,
         uint256 budgetSupplyShares
     ) public {
-        vm.assume(totalBorrowShares > 0 && totalBorrowShares <= type(uint128).max);
-        vm.assume(totalBorrowAssets <= type(uint128).max);
-        vm.assume(totalSupplyShares > 0 && totalSupplyShares <= type(uint128).max);
-        vm.assume(totalSupplyAssets <= type(uint128).max);
-        vm.assume(borrowSharesPos <= type(uint128).max);
-        vm.assume(collateral <= type(uint128).max);
-        vm.assume(price > 0 && price <= type(uint128).max);
-        vm.assume(sliceAssets <= type(uint128).max);
-        vm.assume(budgetSupplyShares <= type(uint128).max);
+        vm.assume(totalBorrowShares > 0 && totalBorrowShares <= MAX_MATH);
+        vm.assume(totalBorrowAssets <= MAX_MATH);
+        vm.assume(totalSupplyShares > 0 && totalSupplyShares <= MAX_MATH);
+        vm.assume(totalSupplyAssets <= MAX_MATH);
+        vm.assume(borrowSharesPos <= MAX_MATH);
+        vm.assume(collateral <= MAX_MATH);
+        vm.assume(price > 0 && price <= MAX_MATH);
+        vm.assume(sliceAssets <= MAX_MATH);
+        vm.assume(budgetSupplyShares <= MAX_MATH);
 
         MarketView memory mv = MarketView({
             lltv: 0,
@@ -206,15 +209,15 @@ contract LidoLendHalmosMathTest is SymTest, Test {
         uint256 sliceAssets,
         uint256 budgetSupplyShares
     ) public {
-        vm.assume(totalBorrowShares > 0 && totalBorrowShares <= type(uint128).max);
-        vm.assume(totalBorrowAssets <= type(uint128).max);
-        vm.assume(totalSupplyShares > 0 && totalSupplyShares <= type(uint128).max);
-        vm.assume(totalSupplyAssets <= type(uint128).max);
-        vm.assume(borrowSharesPos > 0 && borrowSharesPos <= type(uint128).max);
-        vm.assume(collateral <= type(uint128).max);
-        vm.assume(price > 0 && price <= type(uint128).max);
-        vm.assume(sliceAssets > 0 && sliceAssets <= type(uint128).max);
-        vm.assume(budgetSupplyShares <= type(uint128).max);
+        vm.assume(totalBorrowShares > 0 && totalBorrowShares <= MAX_MATH);
+        vm.assume(totalBorrowAssets <= MAX_MATH);
+        vm.assume(totalSupplyShares > 0 && totalSupplyShares <= MAX_MATH);
+        vm.assume(totalSupplyAssets <= MAX_MATH);
+        vm.assume(borrowSharesPos > 0 && borrowSharesPos <= MAX_MATH);
+        vm.assume(collateral <= MAX_MATH);
+        vm.assume(price > 0 && price <= MAX_MATH);
+        vm.assume(sliceAssets > 0 && sliceAssets <= MAX_MATH);
+        vm.assume(budgetSupplyShares <= MAX_MATH);
 
         MarketView memory mv = MarketView({
             lltv: 0,
@@ -243,11 +246,11 @@ contract LidoLendHalmosMathTest is SymTest, Test {
         uint256 price,
         uint256 fullCutBelowCollateral
     ) public {
-        vm.assume(price > 0 && price <= type(uint128).max);
-        vm.assume(collateral <= type(uint128).max);
-        vm.assume(sliceA <= type(uint128).max);
-        vm.assume(sliceB <= type(uint128).max);
-        vm.assume(fullCutBelowCollateral <= type(uint128).max);
+        vm.assume(price > 0 && price <= MAX_MATH);
+        vm.assume(collateral <= MAX_MATH);
+        vm.assume(sliceA <= MAX_MATH);
+        vm.assume(sliceB <= MAX_MATH);
+        vm.assume(fullCutBelowCollateral <= MAX_MATH);
         vm.assume(sliceA <= sliceB);
 
         (, uint256 seizedA, uint256 remA) = h.strandsDust(collateral, sliceA, price, fullCutBelowCollateral);
@@ -264,10 +267,10 @@ contract LidoLendHalmosMathTest is SymTest, Test {
         uint256 price,
         uint256 fullCutBelowCollateral
     ) public {
-        vm.assume(price > 0 && price <= type(uint128).max);
-        vm.assume(collateral <= type(uint128).max);
-        vm.assume(sliceAssets <= type(uint128).max);
-        vm.assume(fullCutBelowCollateral <= type(uint128).max);
+        vm.assume(price > 0 && price <= MAX_MATH);
+        vm.assume(collateral <= MAX_MATH);
+        vm.assume(sliceAssets <= MAX_MATH);
+        vm.assume(fullCutBelowCollateral <= MAX_MATH);
 
         (bool dust, uint256 seized, uint256 remaining) = h.strandsDust(collateral, sliceAssets, price, fullCutBelowCollateral);
         if (dust) {

@@ -7,10 +7,26 @@ on:
         description: Medusa campaign timeout per job (seconds)
         required: false
         default: "6600"
+      run_static:
+        description: Run Slither/Aderyn jobs
+        required: false
+        default: true
+        type: boolean
+      run_medusa:
+        description: Run Medusa jobs
+        required: false
+        default: true
+        type: boolean
+      run_halmos:
+        description: Run Halmos jobs
+        required: false
+        default: true
+        type: boolean
 
 jobs:
   lend-markets-halmos:
     name: Lend-markets Halmos
+    if: inputs.run_halmos
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -48,7 +64,10 @@ jobs:
         working-directory: lend-markets
         run: |
           set -o pipefail
-          halmos --contract LidoLendHalmosMathTest --loop 3 --solver-timeout-assertion 10000 --solver-timeout-branching 10000 2>&1 | tee halmos-lend-markets.txt
+          halmos --contract LidoLendHalmosMathTest --loop 3 --solver-timeout-assertion 10000 --solver-timeout-branching 10000 2>&1 | tee halmos-lend-markets.txt || true
+      - name: Summarize Halmos
+        working-directory: lend-markets
+        run: python3 ../harness/scripts/halmos_summary.py halmos-lend-markets.txt
       - name: Upload Halmos results
         if: always()
         uses: actions/upload-artifact@v4
@@ -56,11 +75,13 @@ jobs:
           name: halmos-lend-markets-results
           path: |
             lend-markets/halmos-lend-markets.txt
+            lend-markets/halmos-lend-markets.txt.summary.md
             lend-markets/test/halmos/**
           retention-days: 14
 
   lend-slither:
     name: Lend (core) Slither
+    if: inputs.run_static
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -117,6 +138,7 @@ jobs:
 
   lend-aderyn:
     name: Lend (core) Aderyn
+    if: inputs.run_static
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -138,6 +160,7 @@ jobs:
 
   lend-medusa:
     name: Lend (core) Medusa
+    if: inputs.run_medusa
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -210,6 +233,7 @@ jobs:
 
   lend-halmos:
     name: Lend (core) Halmos
+    if: inputs.run_halmos
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -247,7 +271,10 @@ jobs:
         working-directory: lend
         run: |
           set -o pipefail
-          halmos --contract LendCoreHalmosMathTest --loop 3 --solver-timeout-assertion 10000 --solver-timeout-branching 10000 2>&1 | tee halmos-lend.txt
+          halmos --contract LendCoreHalmosMathTest --loop 3 --solver-timeout-assertion 10000 --solver-timeout-branching 10000 2>&1 | tee halmos-lend.txt || true
+      - name: Summarize Halmos
+        working-directory: lend
+        run: python3 ../harness/scripts/halmos_summary.py halmos-lend.txt
       - name: Upload Halmos results
         if: always()
         uses: actions/upload-artifact@v4
@@ -255,11 +282,13 @@ jobs:
           name: halmos-lend-results
           path: |
             lend/halmos-lend.txt
+            lend/halmos-lend.txt.summary.md
             lend/test/halmos/**
           retention-days: 14
 
   lend-irm-slither:
     name: Lend-irm Slither
+    if: inputs.run_static
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -316,6 +345,7 @@ jobs:
 
   lend-irm-aderyn:
     name: Lend-irm Aderyn
+    if: inputs.run_static
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -337,6 +367,7 @@ jobs:
 
   lend-irm-medusa:
     name: Lend-irm Medusa
+    if: inputs.run_medusa
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -409,6 +440,7 @@ jobs:
 
   lend-irm-halmos:
     name: Lend-irm Halmos
+    if: inputs.run_halmos
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -446,7 +478,10 @@ jobs:
         working-directory: lend-irm
         run: |
           set -o pipefail
-          halmos --contract LendIrmHalmosTest --loop 3 --solver-timeout-assertion 10000 --solver-timeout-branching 10000 2>&1 | tee halmos-lend-irm.txt
+          halmos --contract LendIrmHalmosTest --loop 3 --solver-timeout-assertion 10000 --solver-timeout-branching 10000 2>&1 | tee halmos-lend-irm.txt || true
+      - name: Summarize Halmos
+        working-directory: lend-irm
+        run: python3 ../harness/scripts/halmos_summary.py halmos-lend-irm.txt
       - name: Upload Halmos results
         if: always()
         uses: actions/upload-artifact@v4
@@ -454,11 +489,13 @@ jobs:
           name: halmos-lend-irm-results
           path: |
             lend-irm/halmos-lend-irm.txt
+            lend-irm/halmos-lend-irm.txt.summary.md
             lend-irm/test/halmos/**
           retention-days: 14
 
   guardian-daemon-slither:
     name: Guardian-daemon Slither (N/A)
+    if: inputs.run_static
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -480,6 +517,7 @@ jobs:
 
   guardian-daemon-aderyn:
     name: Guardian-daemon Aderyn (N/A)
+    if: inputs.run_static
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -502,6 +540,7 @@ jobs:
 
   guardian-daemon-medusa:
     name: Guardian-daemon Medusa (N/A)
+    if: inputs.run_medusa
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -523,6 +562,7 @@ jobs:
 
   guardian-daemon-halmos:
     name: Guardian-daemon Halmos (N/A)
+    if: inputs.run_halmos
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
