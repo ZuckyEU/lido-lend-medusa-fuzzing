@@ -1,0 +1,109 @@
+name: Medusa fuzzing
+
+on:
+  workflow_dispatch:
+    inputs:
+      timeout_seconds:
+        description: "Fuzzing duration in seconds (default 6600 = 110 minutes)"
+        required: false
+        default: "6600"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  medusa:
+    name: LidoLendMedusa local-market campaign
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    env:
+      FOUNDRY_DYNAMIC_TEST_LINKING: "false"
+      MEDUSA_VERSION: "v1.5.1"
+      RPC_URL: ${{ secrets.RPC_URL }}
+
+    steps:
+      - name: Checkout harness repository
+        uses: actions/checkout@v4
+
+      - name: Checkout lend-markets source
+        uses: actions/checkout@v4
+        with:
+          repository: lidofinance/lend-markets
+          ref: main
+          path: lend-markets
+          submodules: recursive
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.8.3
+
+      - name: Install Medusa
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL -o /tmp/medusa.tar.gz \
+            "https://github.com/crytic/medusa/releases/download/${MEDUSA_VERSION}/medusa-linux-x64.tar.gz"
+          tar -xzf /tmp/medusa.tar.gz -C "$HOME/.local/bin"
+          chmod +x "$HOME/.local/bin/medusa"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/medusa" --version
+
+      - name: Install crytic-compile
+        run: |
+          set -euo pipefail
+          python3 -m venv "$HOME/medusa-venv"
+          "$HOME/medusa-venv/bin/python" -m pip install --upgrade pip
+          "$HOME/medusa-venv/bin/pip" install "crytic-compile==0.4.2"
+          echo "$HOME/medusa-venv/bin" >> "$GITHUB_PATH"
+          "$HOME/medusa-venv/bin/crytic-compile" --version
+
+      - name: Overlay Medusa harness and config
+        run: |
+          set -euo pipefail
+          cp medusa.json lend-markets/medusa.json
+          mkdir -p lend-markets/test/medusa
+          cp test/medusa/LidoLendMedusa.sol lend-markets/test/medusa/LidoLendMedusa.sol
+          ls -l lend-markets/medusa.json lend-markets/test/medusa/LidoLendMedusa.sol
+
+      - name: Build Medusa target
+        working-directory: lend-markets
+        run: |
+          set -euo pipefail
+          forge build test/medusa/LidoLendMedusa.sol --build-info --force
+          INFO=$(find out/build-info -maxdepth 1 -name '*.json' ! -name '*.output.json' \
+            -printf '%T@ %p\n' | sort -nr | head -n1 | cut -d' ' -f2-)
+          test -n "$INFO"
+          python3 - "$INFO" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          src = pathlib.Path(sys.argv[1])
+          data = json.loads(src.read_text(encoding="utf-8"))
+          out = src.with_name(src.stem + ".output.json")
+          out.write_text(json.dumps(data["output"]), encoding="utf-8")
+          print(f"wrote {out} ({out.stat().st_size} bytes)")
+          PY
+
+      - name: Run Medusa fuzzing campaign
+        working-directory: lend-markets
+        env:
+          FUZZ_SECONDS: ${{ github.event.inputs.timeout_seconds || '6600' }}
+        run: |
+          set -euo pipefail
+          medusa fuzz --config medusa.json --timeout "$FUZZ_SECONDS" --no-color
+
+      - name: Upload Medusa results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: medusa-results-${{ github.run_id }}
+          path: |
+            lend-markets/medusa-corpus
+            lend-markets/medusa.json
+            lend-markets/test/medusa/LidoLendMedusa.sol
+          if-no-files-found: warn
+          retention-days: 14
