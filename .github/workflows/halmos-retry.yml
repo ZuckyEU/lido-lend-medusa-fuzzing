@@ -1,0 +1,117 @@
+name: Halmos timeout retries (1 hour)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  lend-halmos-retry:
+    name: Lend (core) Halmos retry
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout harness
+        uses: actions/checkout@v4
+        with:
+          path: harness
+      - name: Checkout lend
+        uses: actions/checkout@v4
+        with:
+          repository: lidofinance/lend
+          path: lend
+          submodules: recursive
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.8.3
+      - name: Install Halmos
+        run: |
+          python3 -m venv "$HOME/.halmos-venv"
+          "$HOME/.halmos-venv/bin/pip" install --upgrade pip
+          "$HOME/.halmos-venv/bin/pip" install halmos
+          echo "$HOME/.halmos-venv/bin" >> "$GITHUB_PATH"
+      - name: Install Halmos cheatcodes
+        working-directory: lend
+        run: forge install a16z/halmos-cheatcodes --no-commit
+      - name: Overlay Halmos test
+        run: |
+          mkdir -p lend/test/halmos
+          cp harness/test/halmos/LendCoreHalmosMath.t.sol lend/test/halmos/LendCoreHalmosMath.t.sol
+          if ! grep -q "halmos-cheatcodes" lend/remappings.txt 2>/dev/null; then
+            echo "halmos-cheatcodes/=lib/halmos-cheatcodes/src/" >> lend/remappings.txt
+          fi
+      - name: Run Halmos
+        working-directory: lend
+        env:
+          HALMOS_ALLOW_DOWNLOAD: "1"
+        run: |
+          set -o pipefail
+          timeout 55m halmos --solver cvc5-int --contract LendCoreHalmosMathTest --loop 3 --match-test '^check_withdrawSharesUp_coversAssets$' --solver-timeout-assertion 60000 --solver-timeout-branching 60000 2>&1 | tee halmos-retry-lend.txt || true
+      - name: Summarize Halmos
+        working-directory: lend
+        run: python3 ../harness/scripts/halmos_summary.py halmos-retry-lend.txt
+      - name: Upload Halmos results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: halmos-retry-lend-results
+          path: |
+            lend/halmos-retry-lend.txt
+            lend/halmos-retry-lend.txt.summary.md
+            lend/test/halmos/**
+          retention-days: 14
+
+  lend-markets-halmos-retry:
+    name: Lend-markets Halmos retry
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout harness
+        uses: actions/checkout@v4
+        with:
+          path: harness
+      - name: Checkout lend-markets
+        uses: actions/checkout@v4
+        with:
+          repository: lidofinance/lend-markets
+          path: lend-markets
+          submodules: recursive
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.8.3
+      - name: Install Halmos
+        run: |
+          python3 -m venv "$HOME/.halmos-venv"
+          "$HOME/.halmos-venv/bin/pip" install --upgrade pip
+          "$HOME/.halmos-venv/bin/pip" install halmos
+          echo "$HOME/.halmos-venv/bin" >> "$GITHUB_PATH"
+      - name: Install Halmos cheatcodes
+        working-directory: lend-markets
+        run: forge install a16z/halmos-cheatcodes --no-commit
+      - name: Overlay Halmos test
+        run: |
+          mkdir -p lend-markets/test/halmos
+          cp harness/test/halmos/LidoLendHalmosMath.t.sol lend-markets/test/halmos/LidoLendHalmosMath.t.sol
+          if ! grep -q "halmos-cheatcodes" lend-markets/remappings.txt; then
+            echo "halmos-cheatcodes/=lib/halmos-cheatcodes/src/" >> lend-markets/remappings.txt
+          fi
+      - name: Run Halmos
+        working-directory: lend-markets
+        env:
+          HALMOS_ALLOW_DOWNLOAD: "1"
+        run: |
+          set -o pipefail
+          timeout 55m halmos --solver cvc5-int --contract LidoLendHalmosMathTest --loop 3 --match-test '^(check_borrowRoundTrip_noDebtUnderstatement|check_sliceToLtv_reachesTarget|check_strandsDust_monotonic)$' --solver-timeout-assertion 60000 --solver-timeout-branching 60000 2>&1 | tee halmos-retry-lend-markets.txt || true
+      - name: Summarize Halmos
+        working-directory: lend-markets
+        run: python3 ../harness/scripts/halmos_summary.py halmos-retry-lend-markets.txt
+      - name: Upload Halmos results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: halmos-retry-lend-markets-results
+          path: |
+            lend-markets/halmos-retry-lend-markets.txt
+            lend-markets/halmos-retry-lend-markets.txt.summary.md
+            lend-markets/test/halmos/**
+          retention-days: 14

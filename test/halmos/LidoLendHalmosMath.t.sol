@@ -84,18 +84,25 @@ contract LidoLendHalmosMathTest is SymTest, Test {
         assert(slice == 0);
     }
 
-    /// @notice After applying the slice, post-cut LTV should be <= targetLtv (i.e. not under-cut beyond 1-unit rounding).
-    /// If this fails, the floor division under-cuts (leaves LTV above target) - a rounding finding.
+    /// @notice The settlement path cancels `slice` debt and seizes `slice` worth of collateral, so the post-cut
+    ///         LTV must be computed against BOTH reduced sides. This test mirrors that path.
+    /// @dev Only solvent positions are in scope: underwater positions are clamped to full debt by
+    ///      `allowedSliceAssets` before `settlementSlice`, so the raw helper's equal-value cut does not apply.
+    ///      Note: because `sliceToLtv` floors, this exact-reach property can fail by a small rounding amount.
+    ///      The upstream unit test `testFuzz_sliceToLtv_matchesRecompute_andNoOvershoot` documents that floor
+    ///      division leaves post-cut LTV >= target (no overshoot below target).
     function check_sliceToLtv_reachesTarget(uint256 debtAssets, uint256 collateralValue, uint256 targetLtv) public {
         vm.assume(debtAssets <= MAX_MATH);
         vm.assume(collateralValue > 0 && collateralValue <= MAX_MATH);
         vm.assume(targetLtv < WAD);
+        vm.assume(debtAssets <= collateralValue); // solvent position (LTV <= 100%)
         vm.assume(debtAssets * WAD > targetLtv * collateralValue); // above target
 
         uint256 slice = h.sliceToLtv(debtAssets, collateralValue, targetLtv);
         uint256 remainingDebt = debtAssets - slice;
-        // post-cut LTV <= targetLtv  <=>  remainingDebt * WAD <= targetLtv * collateralValue
-        assert(remainingDebt * WAD <= targetLtv * collateralValue);
+        uint256 remainingCollateral = collateralValue - slice;
+        // Real settlement: (debt - slice) / (collateral - slice) <= targetLtv.
+        assert(remainingDebt * WAD <= targetLtv * remainingCollateral);
     }
 
     /// @notice targetLtv >= WAD must return 0 (guarded).
