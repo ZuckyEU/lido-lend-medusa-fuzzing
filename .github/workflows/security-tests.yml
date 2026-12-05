@@ -1,0 +1,543 @@
+name: Security tests (all repos)
+
+on:
+  workflow_dispatch:
+    inputs:
+      medusa_timeout_seconds:
+        description: Medusa campaign timeout per job (seconds)
+        required: false
+        default: "6600"
+
+jobs:
+  lend-markets-halmos:
+    name: Lend-markets Halmos
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout harness
+        uses: actions/checkout@v4
+        with:
+          path: harness
+      - name: Checkout lend-markets
+        uses: actions/checkout@v4
+        with:
+          repository: lidofinance/lend-markets
+          path: lend-markets
+          submodules: recursive
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.8.3
+      - name: Install Halmos
+        run: |
+          python3 -m venv "$HOME/.halmos-venv"
+          "$HOME/.halmos-venv/bin/pip" install --upgrade pip
+          "$HOME/.halmos-venv/bin/pip" install halmos
+          echo "$HOME/.halmos-venv/bin" >> "$GITHUB_PATH"
+      - name: Install Halmos cheatcodes
+        working-directory: lend-markets
+        run: forge install a16z/halmos-cheatcodes --no-commit
+      - name: Overlay Halmos test
+        run: |
+          mkdir -p lend-markets/test/halmos
+          cp harness/test/halmos/LidoLendHalmosMath.t.sol lend-markets/test/halmos/LidoLendHalmosMath.t.sol
+          if ! grep -q "halmos-cheatcodes" lend-markets/remappings.txt; then
+            echo "halmos-cheatcodes/=lib/halmos-cheatcodes/src/" >> lend-markets/remappings.txt
+          fi
+      - name: Run Halmos
+        working-directory: lend-markets
+        run: |
+          set -o pipefail
+          halmos --contract LidoLendHalmosMathTest --loop 3 --solver-timeout-assertion 10000 --solver-timeout-branching 10000 2>&1 | tee halmos-lend-markets.txt
+      - name: Upload Halmos results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: halmos-lend-markets-results
+          path: |
+            lend-markets/halmos-lend-markets.txt
+            lend-markets/test/halmos/**
+          retention-days: 14
+
+  lend-slither:
+    name: Lend (core) Slither
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout lend
+        uses: actions/checkout@v4
+        with:
+          repository: lidofinance/lend
+          submodules: recursive
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.8.3
+      - name: Install Slither
+        run: |
+          python3 -m venv "$HOME/.slither-venv"
+          "$HOME/.slither-venv/bin/pip" install --upgrade pip
+          "$HOME/.slither-venv/bin/pip" install slither-analyzer crytic-compile==0.4.2
+          echo "$HOME/.slither-venv/bin" >> "$GITHUB_PATH"
+      - name: Run Slither
+        run: |
+          set +e
+          slither . --compile-force-framework foundry --filter-paths "lib/|test/" --json slither-lend.json 2>&1 | tee slither-lend.txt
+          echo "exit_code=$?" > slither-lend.status
+      - name: Triage summary
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, pathlib
+          p=pathlib.Path('slither-lend.json')
+          out=['# Slither triage (lend core)','','No JSON output produced.']
+          if p.exists():
+            d=json.loads(p.read_text())
+            dets=d.get('results',{}).get('detectors',[])
+            out=['# Slither triage (lend core)','',f'Total detectors: {len(dets)}','']
+            for i,det in enumerate(dets,1):
+              out.append(f"## {i}. {det.get('check')} ({det.get('impact')}/{det.get('confidence')})")
+              out.append(f"- Description: {det.get('description','').strip()}")
+              out.append('- Triage: NEEDS MANUAL REVIEW (automated static finding; verify against lend core invariants/spec before treating as real).')
+              out.append('')
+          pathlib.Path('slither-lend-triage.md').write_text('\n'.join(out))
+          print('\n'.join(out[:40]))
+          PY
+      - name: Upload Slither results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: slither-lend-results
+          path: |
+            slither-lend.txt
+            slither-lend.json
+            slither-lend.status
+            slither-lend-triage.md
+          retention-days: 14
+
+  lend-aderyn:
+    name: Lend (core) Aderyn
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Aderyn unavailable (precompiled binaries withdrawn)
+        run: |
+          cat > aderyn-lend.md <<'EOF'
+          # Aderyn (lend core)
+          Status: NOT RUN
+          Reason: Cyfrin/aderyn precompiled binaries/install downloads were withdrawn (installer reports "Aderyn has been retired and is no longer maintained"). No precompiled Windows/Linux binary assets are available in releases, and source build was intentionally not used per instructions.
+          EOF
+          cat aderyn-lend.md
+      - name: Upload Aderyn results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aderyn-lend-results
+          path: aderyn-lend.md
+          retention-days: 14
+
+  lend-medusa:
+    name: Lend (core) Medusa
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      RPC_URL: ${{ secrets.RPC_URL }}
+    steps:
+      - name: Checkout harness
+        uses: actions/checkout@v4
+        with:
+          path: harness
+      - name: Checkout lend
+        uses: actions/checkout@v4
+        with:
+          repository: lidofinance/lend
+          path: lend
+          submodules: recursive
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.8.3
+      - name: Install Medusa
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -L "https://github.com/crytic/medusa/releases/download/v1.5.1/medusa-linux-x64.tar.gz" -o /tmp/medusa.tar.gz
+          tar -xzf /tmp/medusa.tar.gz -C /tmp
+          MEDUSA_BIN="$(find /tmp -type f -name medusa | head -n 1)"
+          chmod +x "$MEDUSA_BIN"
+          mv "$MEDUSA_BIN" "$HOME/.local/bin/medusa"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install crytic-compile
+        run: |
+          python3 -m venv "$HOME/.medusa-venv"
+          "$HOME/.medusa-venv/bin/pip" install --upgrade pip
+          "$HOME/.medusa-venv/bin/pip" install "crytic-compile==0.4.2"
+          echo "$HOME/.medusa-venv/bin" >> "$GITHUB_PATH"
+      - name: Overlay harness
+        run: |
+          mkdir -p lend/test/medusa
+          cp harness/medusa-lend.json lend/medusa.json
+          cp harness/test/medusa/LendCoreMedusa.sol lend/test/medusa/LendCoreMedusa.sol
+      - name: Build target
+        working-directory: lend
+        run: |
+          forge build test/medusa/LendCoreMedusa.sol --build-info --force
+          python3 - <<'PY'
+          import json, pathlib
+          infos = sorted(pathlib.Path('out/build-info').glob('*.json'), key=lambda p: p.stat().st_mtime, reverse=True)
+          if not infos:
+              raise SystemExit('no Foundry build-info JSON found')
+          info = infos[0]
+          data = json.loads(info.read_text())
+          output = info.with_name(info.stem + '.output.json')
+          output.write_text(json.dumps(data['output']))
+          print(output)
+          PY
+      - name: Run Medusa
+        working-directory: lend
+        env:
+          FUZZ_SECONDS: ${{ github.event.inputs.medusa_timeout_seconds || '6600' }}
+        run: medusa fuzz --config medusa.json --timeout "$FUZZ_SECONDS" --no-color
+      - name: Upload Medusa results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: medusa-lend-results
+          path: |
+            lend/medusa.json
+            lend/test/medusa/**
+            lend/medusa-corpus/**
+          retention-days: 14
+
+  lend-halmos:
+    name: Lend (core) Halmos
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout harness
+        uses: actions/checkout@v4
+        with:
+          path: harness
+      - name: Checkout lend
+        uses: actions/checkout@v4
+        with:
+          repository: lidofinance/lend
+          path: lend
+          submodules: recursive
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.8.3
+      - name: Install Halmos
+        run: |
+          python3 -m venv "$HOME/.halmos-venv"
+          "$HOME/.halmos-venv/bin/pip" install --upgrade pip
+          "$HOME/.halmos-venv/bin/pip" install halmos
+          echo "$HOME/.halmos-venv/bin" >> "$GITHUB_PATH"
+      - name: Install Halmos cheatcodes
+        working-directory: lend
+        run: forge install a16z/halmos-cheatcodes --no-commit
+      - name: Overlay Halmos test
+        run: |
+          mkdir -p lend/test/halmos
+          cp harness/test/halmos/LendCoreHalmosMath.t.sol lend/test/halmos/LendCoreHalmosMath.t.sol
+          if ! grep -q "halmos-cheatcodes" lend/remappings.txt 2>/dev/null; then
+            echo "halmos-cheatcodes/=lib/halmos-cheatcodes/src/" >> lend/remappings.txt
+          fi
+      - name: Run Halmos
+        working-directory: lend
+        run: |
+          set -o pipefail
+          halmos --contract LendCoreHalmosMathTest --loop 3 --solver-timeout-assertion 10000 --solver-timeout-branching 10000 2>&1 | tee halmos-lend.txt
+      - name: Upload Halmos results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: halmos-lend-results
+          path: |
+            lend/halmos-lend.txt
+            lend/test/halmos/**
+          retention-days: 14
+
+  lend-irm-slither:
+    name: Lend-irm Slither
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout lend-irm
+        uses: actions/checkout@v4
+        with:
+          repository: lidofinance/lend-irm
+          submodules: recursive
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.8.3
+      - name: Install Slither
+        run: |
+          python3 -m venv "$HOME/.slither-venv"
+          "$HOME/.slither-venv/bin/pip" install --upgrade pip
+          "$HOME/.slither-venv/bin/pip" install slither-analyzer crytic-compile==0.4.2
+          echo "$HOME/.slither-venv/bin" >> "$GITHUB_PATH"
+      - name: Run Slither
+        run: |
+          set +e
+          slither . --compile-force-framework foundry --filter-paths "lib/|test/" --json slither-lend-irm.json 2>&1 | tee slither-lend-irm.txt
+          echo "exit_code=$?" > slither-lend-irm.status
+      - name: Triage summary
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, pathlib
+          p=pathlib.Path('slither-lend-irm.json')
+          out=['# Slither triage (lend-irm)','','No JSON output produced.']
+          if p.exists():
+            d=json.loads(p.read_text())
+            dets=d.get('results',{}).get('detectors',[])
+            out=['# Slither triage (lend-irm)','',f'Total detectors: {len(dets)}','']
+            for i,det in enumerate(dets,1):
+              out.append(f"## {i}. {det.get('check')} ({det.get('impact')}/{det.get('confidence')})")
+              out.append(f"- Description: {det.get('description','').strip()}")
+              out.append('- Triage: NEEDS MANUAL REVIEW (automated static finding; verify against IRM math/bounds/spec before treating as real).')
+              out.append('')
+          pathlib.Path('slither-lend-irm-triage.md').write_text('\n'.join(out))
+          print('\n'.join(out[:40]))
+          PY
+      - name: Upload Slither results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: slither-lend-irm-results
+          path: |
+            slither-lend-irm.txt
+            slither-lend-irm.json
+            slither-lend-irm.status
+            slither-lend-irm-triage.md
+          retention-days: 14
+
+  lend-irm-aderyn:
+    name: Lend-irm Aderyn
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Aderyn unavailable (precompiled binaries withdrawn)
+        run: |
+          cat > aderyn-lend-irm.md <<'EOF'
+          # Aderyn (lend-irm)
+          Status: NOT RUN
+          Reason: Cyfrin/aderyn precompiled binaries/install downloads were withdrawn (installer reports "Aderyn has been retired and is no longer maintained"). No precompiled Windows/Linux binary assets are available in releases, and source build was intentionally not used per instructions.
+          EOF
+          cat aderyn-lend-irm.md
+      - name: Upload Aderyn results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aderyn-lend-irm-results
+          path: aderyn-lend-irm.md
+          retention-days: 14
+
+  lend-irm-medusa:
+    name: Lend-irm Medusa
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      RPC_URL: ${{ secrets.RPC_URL }}
+    steps:
+      - name: Checkout harness
+        uses: actions/checkout@v4
+        with:
+          path: harness
+      - name: Checkout lend-irm
+        uses: actions/checkout@v4
+        with:
+          repository: lidofinance/lend-irm
+          path: lend-irm
+          submodules: recursive
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.8.3
+      - name: Install Medusa
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -L "https://github.com/crytic/medusa/releases/download/v1.5.1/medusa-linux-x64.tar.gz" -o /tmp/medusa.tar.gz
+          tar -xzf /tmp/medusa.tar.gz -C /tmp
+          MEDUSA_BIN="$(find /tmp -type f -name medusa | head -n 1)"
+          chmod +x "$MEDUSA_BIN"
+          mv "$MEDUSA_BIN" "$HOME/.local/bin/medusa"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install crytic-compile
+        run: |
+          python3 -m venv "$HOME/.medusa-venv"
+          "$HOME/.medusa-venv/bin/pip" install --upgrade pip
+          "$HOME/.medusa-venv/bin/pip" install "crytic-compile==0.4.2"
+          echo "$HOME/.medusa-venv/bin" >> "$GITHUB_PATH"
+      - name: Overlay harness
+        run: |
+          mkdir -p lend-irm/test/medusa
+          cp harness/medusa-lend-irm.json lend-irm/medusa.json
+          cp harness/test/medusa/LendIrmMedusa.sol lend-irm/test/medusa/LendIrmMedusa.sol
+      - name: Build target
+        working-directory: lend-irm
+        run: |
+          forge build test/medusa/LendIrmMedusa.sol --build-info --force
+          python3 - <<'PY'
+          import json, pathlib
+          infos = sorted(pathlib.Path('out/build-info').glob('*.json'), key=lambda p: p.stat().st_mtime, reverse=True)
+          if not infos:
+              raise SystemExit('no Foundry build-info JSON found')
+          info = infos[0]
+          data = json.loads(info.read_text())
+          output = info.with_name(info.stem + '.output.json')
+          output.write_text(json.dumps(data['output']))
+          print(output)
+          PY
+      - name: Run Medusa
+        working-directory: lend-irm
+        env:
+          FUZZ_SECONDS: ${{ github.event.inputs.medusa_timeout_seconds || '6600' }}
+        run: medusa fuzz --config medusa.json --timeout "$FUZZ_SECONDS" --no-color
+      - name: Upload Medusa results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: medusa-lend-irm-results
+          path: |
+            lend-irm/medusa.json
+            lend-irm/test/medusa/**
+            lend-irm/medusa-corpus/**
+          retention-days: 14
+
+  lend-irm-halmos:
+    name: Lend-irm Halmos
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout harness
+        uses: actions/checkout@v4
+        with:
+          path: harness
+      - name: Checkout lend-irm
+        uses: actions/checkout@v4
+        with:
+          repository: lidofinance/lend-irm
+          path: lend-irm
+          submodules: recursive
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.8.3
+      - name: Install Halmos
+        run: |
+          python3 -m venv "$HOME/.halmos-venv"
+          "$HOME/.halmos-venv/bin/pip" install --upgrade pip
+          "$HOME/.halmos-venv/bin/pip" install halmos
+          echo "$HOME/.halmos-venv/bin" >> "$GITHUB_PATH"
+      - name: Install Halmos cheatcodes
+        working-directory: lend-irm
+        run: forge install a16z/halmos-cheatcodes --no-commit
+      - name: Overlay Halmos test
+        run: |
+          mkdir -p lend-irm/test/halmos
+          cp harness/test/halmos/LendIrmHalmos.t.sol lend-irm/test/halmos/LendIrmHalmos.t.sol
+          if ! grep -q "halmos-cheatcodes" lend-irm/remappings.txt 2>/dev/null; then
+            echo "halmos-cheatcodes/=lib/halmos-cheatcodes/src/" >> lend-irm/remappings.txt
+          fi
+      - name: Run Halmos
+        working-directory: lend-irm
+        run: |
+          set -o pipefail
+          halmos --contract LendIrmHalmosTest --loop 3 --solver-timeout-assertion 10000 --solver-timeout-branching 10000 2>&1 | tee halmos-lend-irm.txt
+      - name: Upload Halmos results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: halmos-lend-irm-results
+          path: |
+            lend-irm/halmos-lend-irm.txt
+            lend-irm/test/halmos/**
+          retention-days: 14
+
+  guardian-daemon-slither:
+    name: Guardian-daemon Slither (N/A)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Record N/A
+        run: |
+          cat > slither-guardian-daemon.md <<'EOF'
+          # Slither (lend-guardian-daemon)
+          Status: NOT APPLICABLE
+          Reason: lend-guardian-daemon is a TypeScript/Node repository (src/*.ts, package.json), not a Solidity/Foundry contract repo. Slither targets Solidity/EVM bytecode and cannot analyze this codebase.
+          Scope note: in-scope logic per program rules is flag/suspect/heartbeat logic in src/ (TS), which requires TS/unit/integration review rather than Solidity static analysis.
+          EOF
+          cat slither-guardian-daemon.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: slither-guardian-daemon-results
+          path: slither-guardian-daemon.md
+          retention-days: 14
+
+  guardian-daemon-aderyn:
+    name: Guardian-daemon Aderyn (N/A)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Record N/A
+        run: |
+          cat > aderyn-guardian-daemon.md <<'EOF'
+          # Aderyn (lend-guardian-daemon)
+          Status: NOT APPLICABLE
+          Reason: lend-guardian-daemon is a TypeScript/Node repository, not a Solidity contract repo. Aderyn targets Solidity codebases.
+          Additional note: Cyfrin/aderyn precompiled binaries/install downloads were also withdrawn upstream.
+          Scope note: flag/suspect/heartbeat logic in src/ would need TS-focused review/tests.
+          EOF
+          cat aderyn-guardian-daemon.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: aderyn-guardian-daemon-results
+          path: aderyn-guardian-daemon.md
+          retention-days: 14
+
+  guardian-daemon-medusa:
+    name: Guardian-daemon Medusa (N/A)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Record N/A
+        run: |
+          cat > medusa-guardian-daemon.md <<'EOF'
+          # Medusa (lend-guardian-daemon)
+          Status: NOT APPLICABLE
+          Reason: lend-guardian-daemon is a TypeScript/Node repository, not a Solidity contract repo. Medusa fuzzes Solidity contracts.
+          Scope note: only flag/suspect/heartbeat logic in src/ is in scope per program rules; this would need TS property/unit tests rather than EVM fuzzing.
+          EOF
+          cat medusa-guardian-daemon.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: medusa-guardian-daemon-results
+          path: medusa-guardian-daemon.md
+          retention-days: 14
+
+  guardian-daemon-halmos:
+    name: Guardian-daemon Halmos (N/A)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Record N/A
+        run: |
+          cat > halmos-guardian-daemon.md <<'EOF'
+          # Halmos (lend-guardian-daemon)
+          Status: NOT APPLICABLE
+          Reason: lend-guardian-daemon is a TypeScript/Node repository, not a Solidity contract repo. Halmos symbolically executes EVM/Solidity tests.
+          Scope note: flag/suspect/heartbeat logic in src/ is TypeScript; no Solidity math/threshold functions to symbolically execute.
+          EOF
+          cat halmos-guardian-daemon.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: halmos-guardian-daemon-results
+          path: halmos-guardian-daemon.md
+          retention-days: 14
