@@ -45,7 +45,7 @@ jobs:
           HALMOS_ALLOW_DOWNLOAD: "1"
         run: |
           set -o pipefail
-          timeout 55m halmos --solver cvc5-int --contract LendCoreHalmosMathTest --loop 3 --match-test '^check_withdrawSharesUp_coversAssets$' --solver-timeout-assertion 60000 --solver-timeout-branching 60000 2>&1 | tee halmos-retry-lend.txt || true
+          timeout 55m halmos --solver cvc5-int --contract LendCoreHalmosMathTest --loop 3 --match-test '^check_withdrawSharesUp_coversAssets' --solver-timeout-assertion 60000 --solver-timeout-branching 60000 2>&1 | tee halmos-retry-lend.txt || true
       - name: Summarize Halmos
         working-directory: lend
         run: python3 ../harness/scripts/halmos_summary.py halmos-retry-lend.txt
@@ -101,7 +101,7 @@ jobs:
           HALMOS_ALLOW_DOWNLOAD: "1"
         run: |
           set -o pipefail
-          timeout 55m halmos --solver cvc5-int --contract LidoLendHalmosMathTest --loop 3 --match-test '^(check_borrowRoundTrip_noDebtUnderstatement|check_sliceToLtv_reachesTarget|check_strandsDust_monotonic)$' --solver-timeout-assertion 60000 --solver-timeout-branching 60000 2>&1 | tee halmos-retry-lend-markets.txt || true
+          timeout 55m halmos --solver cvc5-int --contract LidoLendHalmosMathTest --loop 3 --match-test '^(check_borrowRoundTrip_noDebtUnderstatement|check_sliceToLtv_reachesTarget|check_strandsDust_monotonic)' --solver-timeout-assertion 60000 --solver-timeout-branching 60000 2>&1 | tee halmos-retry-lend-markets.txt || true
       - name: Summarize Halmos
         working-directory: lend-markets
         run: python3 ../harness/scripts/halmos_summary.py halmos-retry-lend-markets.txt
