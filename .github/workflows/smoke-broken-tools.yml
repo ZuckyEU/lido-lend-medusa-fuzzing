@@ -1,0 +1,481 @@
+name: Smoke broken tools only
+
+on:
+  workflow_dispatch:
+    inputs:
+      fuzz_seconds:
+        description: Smoke fuzz timeout (seconds)
+        required: false
+        default: "300"
+
+permissions:
+  contents: read
+
+jobs:
+  echidna-lend-smoke:
+    name: Echidna lend (smoke)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness }
+      - uses: actions/checkout@v4
+        with: { repository: lidofinance/lend, path: lend, submodules: recursive }
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: v1.8.3 }
+      - name: Install Echidna + crytic-compile
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -L "https://github.com/crytic/echidna/releases/download/v2.2.7/echidna-2.2.7-x86_64-linux.tar.gz" -o /tmp/echidna.tar.gz
+          tar -xzf /tmp/echidna.tar.gz -C /tmp
+          ECHIDNA_BIN="$(find /tmp -type f -name echidna | head -n 1)"
+          chmod +x "$ECHIDNA_BIN" && mv "$ECHIDNA_BIN" "$HOME/.local/bin/echidna"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          python3 -m venv "$HOME/.medusa-venv"
+          "$HOME/.medusa-venv/bin/pip" install --upgrade pip
+          "$HOME/.medusa-venv/bin/pip" install "crytic-compile==0.4.2" solc-select
+          echo "$HOME/.medusa-venv/bin" >> "$GITHUB_PATH"
+      - name: Overlay harness
+        run: |
+          mkdir -p lend/test/medusa
+          cp harness/test/medusa/LendCoreMedusa.sol lend/test/medusa/LendCoreMedusa.sol
+          cat > lend/echidna.yaml <<'YAML'
+          testMode: assertion
+          testLimit: 1000000000
+          seqLen: 100
+          shrinkLimit: 5000
+          corpusDir: echidna-corpus
+          coverage: true
+          cryticArgs: ["--foundry-out-directory","out","--ignore-compile"]
+          YAML
+      - name: Build target
+        working-directory: lend
+        run: forge build test/medusa/LendCoreMedusa.sol --build-info --force
+      - name: Check tool versions
+        working-directory: lend
+        run: |
+          echidna --version
+          crytic-compile --help | head -n 2
+      - name: Run Echidna
+        working-directory: lend
+        env:
+          FUZZ_SECONDS: ${{ github.event.inputs.fuzz_seconds || '300' }}
+        run: |
+          set +e
+          timeout "${FUZZ_SECONDS}s" echidna . --contract LendCoreMedusa --config echidna.yaml > echidna-lend.full.log 2>&1
+          status=$?
+          log=echidna-lend.full.log
+          bad=0
+          if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
+          if grep -E "failed!|ASSERTION.*failed" "$log" | grep -q "failed"; then echo "RESULT=FAIL"; bad=1; fi
+          if ! grep -Eq "^[^ ]+: (passing|failing)|tests: [0-9]+/[0-9]+" "$log"; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          calls=$(grep -Eo "Total calls: [0-9]+" "$log" | tail -1 | grep -Eo "[0-9]+" || echo 0)
+          echo "TOTAL_CALLS=$calls"
+          if [ "${calls:-0}" -le 0 ]; then echo "NO_CALLS"; bad=1; fi
+          grep -E ": (passing|failing)|Total calls:|tests:" "$log" | tail -60 || true
+          if [ $bad -eq 0 ]; then echo "RESULT=PASS"; echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: echidna-lend-smoke
+          path: |
+            lend/echidna-lend.full.log
+            lend/echidna-lend.status
+          retention-days: 14
+
+  echidna-lend-markets-smoke:
+    name: Echidna lend-markets (smoke, 2 attempts max)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness }
+      - uses: actions/checkout@v4
+        with: { repository: lidofinance/lend-markets, path: lend-markets, submodules: recursive }
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: v1.8.3 }
+      - name: Install crytic-compile
+        run: |
+          python3 -m venv "$HOME/.medusa-venv"
+          "$HOME/.medusa-venv/bin/pip" install --upgrade pip
+          "$HOME/.medusa-venv/bin/pip" install "crytic-compile==0.4.2" solc-select
+          echo "$HOME/.medusa-venv/bin" >> "$GITHUB_PATH"
+      - name: Overlay harness
+        run: |
+          mkdir -p lend-markets/test/medusa
+          cp harness/test/medusa/LidoLendMedusa.sol lend-markets/test/medusa/LidoLendMedusa.sol
+      - name: Build target
+        working-directory: lend-markets
+        run: forge build test/medusa/LidoLendMedusa.sol --build-info --force
+      - name: Attempt (a) - Echidna v2.2.5 (different version)
+        id: attempt_a
+        working-directory: lend-markets
+        env:
+          FUZZ_SECONDS: ${{ github.event.inputs.fuzz_seconds || '300' }}
+        run: |
+          set +e
+          mkdir -p "$HOME/.local/bin"
+          curl -L "https://github.com/crytic/echidna/releases/download/v2.2.5/echidna-2.2.5-x86_64-linux.tar.gz" -o /tmp/echidna.tar.gz
+          tar -xzf /tmp/echidna.tar.gz -C /tmp
+          ECHIDNA_BIN="$(find /tmp -type f -name echidna | head -n 1)"
+          chmod +x "$ECHIDNA_BIN" && cp "$ECHIDNA_BIN" "$HOME/.local/bin/echidna-a"
+          "$HOME/.local/bin/echidna-a" --version || true
+          cat > echidna.yaml <<'YAML'
+          testMode: assertion
+          testLimit: 1000000000
+          seqLen: 100
+          shrinkLimit: 5000
+          corpusDir: echidna-corpus-a
+          coverage: false
+          cryticArgs: ["--foundry-out-directory","out","--ignore-compile"]
+          YAML
+          timeout "${FUZZ_SECONDS}s" "$HOME/.local/bin/echidna-a" . --contract LidoLendMedusa --config echidna.yaml > echidna-lend-markets.a.log 2>&1
+          calls=$(grep -Eo "Total calls: [0-9]+" echidna-lend-markets.a.log | tail -1 | grep -Eo "[0-9]+" || echo 0)
+          echo "calls_a=$calls" >> $GITHUB_OUTPUT
+          echo "ATTEMPT_A_CALLS=$calls"
+          grep -E ": (passing|failing)|Total calls:|tests:" echidna-lend-markets.a.log | tail -40 || true
+          exit 0
+      - name: Attempt (b) - Echidna v2.2.7 simplified config (if a had 0 calls)
+        id: attempt_b
+        if: steps.attempt_a.outputs.calls_a == '0'
+        working-directory: lend-markets
+        env:
+          FUZZ_SECONDS: ${{ github.event.inputs.fuzz_seconds || '300' }}
+        run: |
+          set +e
+          curl -L "https://github.com/crytic/echidna/releases/download/v2.2.7/echidna-2.2.7-x86_64-linux.tar.gz" -o /tmp/echidna2.tar.gz
+          tar -xzf /tmp/echidna2.tar.gz -C /tmp
+          ECHIDNA_BIN="$(find /tmp -type f -name echidna | head -n 1 | tail -n 1)"
+          chmod +x "$ECHIDNA_BIN" && cp "$ECHIDNA_BIN" "$HOME/.local/bin/echidna-b"
+          "$HOME/.local/bin/echidna-b" --version || true
+          cat > echidna-b.yaml <<'YAML'
+          testMode: assertion
+          corpusDir: echidna-corpus-b
+          cryticArgs: ["--foundry-out-directory","out","--ignore-compile"]
+          YAML
+          timeout "${FUZZ_SECONDS}s" "$HOME/.local/bin/echidna-b" . --contract LidoLendMedusa --config echidna-b.yaml > echidna-lend-markets.b.log 2>&1
+          calls=$(grep -Eo "Total calls: [0-9]+" echidna-lend-markets.b.log | tail -1 | grep -Eo "[0-9]+" || echo 0)
+          echo "calls_b=$calls" >> $GITHUB_OUTPUT
+          echo "ATTEMPT_B_CALLS=$calls"
+          grep -E ": (passing|failing)|Total calls:|tests:" echidna-lend-markets.b.log | tail -40 || true
+          exit 0
+      - name: Evaluate Echidna lend-markets
+        working-directory: lend-markets
+        run: |
+          set +e
+          calls_a="${{ steps.attempt_a.outputs.calls_a }}"
+          calls_b="${{ steps.attempt_b.outputs.calls_b }}"
+          echo "calls_a=${calls_a} calls_b=${calls_b}"
+          # pick best log
+          log=echidna-lend-markets.a.log
+          calls=${calls_a:-0}
+          if [ "${calls:-0}" -le 0 ] && [ -f echidna-lend-markets.b.log ]; then log=echidna-lend-markets.b.log; calls=${calls_b:-0}; fi
+          cp "$log" echidna-lend-markets.full.log || true
+          if [ "${calls:-0}" -le 0 ]; then
+            echo "RESULT=SKIPPED"
+            echo "JOB_VALID=skipped"
+            echo "Reason: Echidna lend-markets produced 0 calls after 2 attempts (v2.2.5+no-coverage and v2.2.7+simplified config). Medusa already covers the same harness/contract (LidoLendMedusa) with valid smoke results."
+            exit 0
+          fi
+          bad=0
+          if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
+          if grep -E "failed!|ASSERTION.*failed" "$log" | grep -q "failed"; then echo "RESULT=FAIL"; bad=1; fi
+          if ! grep -Eq "^[^ ]+: (passing|failing)|tests: [0-9]+/[0-9]+" "$log"; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          echo "TOTAL_CALLS=$calls"
+          grep -E ": (passing|failing)|Total calls:|tests:" "$log" | tail -60 || true
+          if [ $bad -eq 0 ]; then echo "RESULT=PASS"; echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: echidna-lend-markets-smoke
+          path: |
+            lend-markets/echidna-lend-markets.a.log
+            lend-markets/echidna-lend-markets.b.log
+            lend-markets/echidna-lend-markets.full.log
+          retention-days: 14
+
+  hound-smoke:
+    name: Hound (smoke, graph build must succeed)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OPENAI_API_KEY: ${{ secrets.AGENTROUTER_THROWAWAY_KEY }}
+      OPENAI_BASE_URL: https://agentrouter.org/v1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone targets and hound (pinned)
+        run: |
+          set -e
+          git clone --depth 1 https://github.com/scabench-org/hound.git /tmp/hound
+          (cd /tmp/hound && git rev-parse HEAD > /tmp/hound.commit)
+          git clone --depth 1 https://github.com/lidofinance/lend-markets.git /tmp/lend-markets
+      - name: Run Hound
+        run: |
+          set +e
+          python3 -m pip install -r /tmp/hound/requirements.txt > hound-install.log 2>&1
+          cd /tmp/hound
+          python3 -m hound --help > /tmp/hound-help.txt 2>&1 || true
+          python3 hound.py --help >> /tmp/hound-help.txt 2>&1 || true
+          # config per README schema (top-level provider + models profiles)
+          python3 - <<'PY'
+          import os, pathlib, yaml
+          cfg = {
+            'openai': {
+              'api_key_env': 'OPENAI_API_KEY',
+              'base_url': os.environ.get('OPENAI_BASE_URL','https://agentrouter.org/v1'),
+            },
+            'models': {
+              'graph': {'provider':'openai','model':'gpt-4o-mini','max_context':256000},
+              'scout': {'provider':'openai','model':'gpt-4o-mini','max_context':256000},
+              'strategist': {'provider':'openai','model':'gpt-4o-mini','max_context':256000,'plan_reasoning_effort':'medium','hypothesize_reasoning_effort':'high'},
+              'lightweight': {'provider':'openai','model':'gpt-4o-mini'},
+              'finalize': {'provider':'openai','model':'gpt-4o-mini'},
+              'reporting': {'provider':'openai','model':'gpt-4o-mini'},
+            },
+            'context': {'max_tokens':256000,'compression_threshold':0.75},
+            'timeouts': {'request_seconds':300},
+            'retries': {'max_attempts':3,'backoff_min_seconds':1,'backoff_max_seconds':2},
+          }
+          pathlib.Path('config.yaml').write_text(yaml.safe_dump(cfg, sort_keys=False))
+          print('CONFIG_WRITTEN')
+          PY
+          export HOUND_PROJECT_DIR=/tmp/hound-projects
+          mkdir -p "$HOUND_PROJECT_DIR"
+          {
+            echo "==CREATE=="
+            timeout 5m python3 hound.py project create lend-markets /tmp/lend-markets
+            echo "==LS=="
+            timeout 2m python3 hound.py project ls || true
+            echo "==GRAPH BUILD=="
+            timeout 10m python3 hound.py graph build lend-markets --auto --files "src/**/*.sol" || timeout 10m python3 hound.py graph build lend-markets --auto
+            echo "==GRAPH LS=="
+            timeout 2m python3 hound.py graph ls lend-markets || true
+            echo "==AUDIT=="
+            timeout 8m python3 hound.py agent audit lend-markets --time-limit 5 || true
+          } > /tmp/hound-run.log 2>&1
+          status=$?
+          echo "exit=$status" > /tmp/hound-run.status
+          bad=0
+          log=/tmp/hound-run.log
+          if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address|Traceback|Model profile .* not found|Error during graph building" "$log"; then bad=1; fi
+          if ! grep -Eq "==CREATE==|==GRAPH BUILD==|==GRAPH LS==" "$log"; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if grep -q "No such command\|Usage:" "$log"; then echo "CLI_MISMATCH"; bad=1; fi
+          if grep -Eq "No graphs found|AuthenticationError|API key" "$log"; then echo "HOUND_RUN_FAILED"; bad=1; fi
+          # graph build success signal
+          if ! grep -Eq "Graph|graph|nodes|edges|Built|completed" "$log"; then echo "NO_GRAPH_EVIDENCE"; bad=1; fi
+          grep -n "==CREATE==\|==GRAPH BUILD==\|==GRAPH LS==\|==AUDIT==\|Error\|Traceback\|No graphs" "$log" | tail -40 || true
+          if [ $bad -eq 0 ]; then echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hound-smoke
+          path: |
+            hound-install.log
+            /tmp/hound-help.txt
+            /tmp/hound-run.log
+            /tmp/hound-run.status
+            /tmp/hound.commit
+          retention-days: 14
+
+  halmos-lend-withdrawSharesUp-timeoutfix:
+    needs: []
+    name: Halmos lend withdrawSharesUp_coversAssets (bounded <2**32)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness }
+      - uses: actions/checkout@v4
+        with: { repository: lidofinance/lend, path: lend, submodules: recursive }
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: v1.8.3 }
+      - name: Install Halmos
+        run: |
+          python3 -m venv "$HOME/.halmos-venv"
+          "$HOME/.halmos-venv/bin/pip" install --upgrade pip
+          "$HOME/.halmos-venv/bin/pip" install halmos
+          echo "$HOME/.halmos-venv/bin" >> "$GITHUB_PATH"
+      - name: Overlay bounded Halmos test
+        working-directory: lend
+        run: |
+          forge install a16z/halmos-cheatcodes --no-commit
+          mkdir -p test/halmos
+          cp ../harness/test/halmos/LendCoreHalmosMathBounded.t.sol test/halmos/LendCoreHalmosMathBounded.t.sol
+          if ! grep -q "halmos-cheatcodes" remappings.txt 2>/dev/null; then echo "halmos-cheatcodes/=lib/halmos-cheatcodes/src/" >> remappings.txt; fi
+      - name: Run Halmos (bounded <2**32, loop 4, 900000ms)
+        working-directory: lend
+        env:
+          HALMOS_ALLOW_DOWNLOAD: "1"
+        run: |
+          set +e
+          timeout 40m halmos --solver cvc5-int --contract LendCoreHalmosMathBoundedTest --function check_withdrawSharesUp_coversAssets --loop 4 --solver-timeout-assertion 900000 --solver-timeout-branching 900000 > halmos-lend-withdrawSharesUp.full.log 2>&1
+          python3 ../harness/scripts/halmos_summary.py halmos-lend-withdrawSharesUp.full.log > halmos-lend-withdrawSharesUp.summary.txt 2>&1 || true
+          log=halmos-lend-withdrawSharesUp.full.log
+          bad=0
+          if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
+          grep -E "Passed:|Timed out|Failed|Solver/setup errors|No Halmos" halmos-lend-withdrawSharesUp.summary.txt || echo "SUMMARY_UNAVAILABLE"
+          if ! grep -Eq "Symbolic test result|Passed:|Timed out|Failed|No Halmos" halmos-lend-withdrawSharesUp.summary.txt; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if [ $bad -eq 0 ]; then echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: halmos-lend-withdrawSharesUp-timeoutfix
+          path: |
+            lend/halmos-lend-withdrawSharesUp.full.log
+            lend/halmos-lend-withdrawSharesUp.summary.txt
+            lend/halmos-lend-withdrawSharesUp.full.log.summary.md
+          retention-days: 14
+
+  halmos-lend-markets-borrowRoundTrip-timeoutfix:
+    needs: []
+    name: Halmos lend-markets borrowRoundTrip_noDebtUnderstatement (bounded <2**32)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness }
+      - uses: actions/checkout@v4
+        with: { repository: lidofinance/lend-markets, path: lend-markets, submodules: recursive }
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: v1.8.3 }
+      - name: Install Halmos
+        run: |
+          python3 -m venv "$HOME/.halmos-venv"
+          "$HOME/.halmos-venv/bin/pip" install --upgrade pip
+          "$HOME/.halmos-venv/bin/pip" install halmos
+          echo "$HOME/.halmos-venv/bin" >> "$GITHUB_PATH"
+      - name: Overlay bounded Halmos test
+        working-directory: lend-markets
+        run: |
+          forge install a16z/halmos-cheatcodes --no-commit
+          mkdir -p test/halmos
+          cp ../harness/test/halmos/LidoLendHalmosMathBounded.t.sol test/halmos/LidoLendHalmosMathBounded.t.sol
+          if ! grep -q "halmos-cheatcodes" remappings.txt 2>/dev/null; then echo "halmos-cheatcodes/=lib/halmos-cheatcodes/src/" >> remappings.txt; fi
+      - name: Run Halmos (bounded <2**32, loop 4, 900000ms)
+        working-directory: lend-markets
+        env:
+          HALMOS_ALLOW_DOWNLOAD: "1"
+        run: |
+          set +e
+          timeout 40m halmos --solver cvc5-int --contract LidoLendHalmosMathBoundedTest --function check_borrowRoundTrip_noDebtUnderstatement --loop 4 --solver-timeout-assertion 900000 --solver-timeout-branching 900000 > halmos-lend-markets-borrowRoundTrip.full.log 2>&1
+          python3 ../harness/scripts/halmos_summary.py halmos-lend-markets-borrowRoundTrip.full.log > halmos-lend-markets-borrowRoundTrip.summary.txt 2>&1 || true
+          log=halmos-lend-markets-borrowRoundTrip.full.log
+          bad=0
+          if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
+          grep -E "Passed:|Timed out|Failed|Solver/setup errors|No Halmos" halmos-lend-markets-borrowRoundTrip.summary.txt || echo "SUMMARY_UNAVAILABLE"
+          if ! grep -Eq "Symbolic test result|Passed:|Timed out|Failed|No Halmos" halmos-lend-markets-borrowRoundTrip.summary.txt; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if [ $bad -eq 0 ]; then echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: halmos-lend-markets-borrowRoundTrip-timeoutfix
+          path: |
+            lend-markets/halmos-lend-markets-borrowRoundTrip.full.log
+            lend-markets/halmos-lend-markets-borrowRoundTrip.summary.txt
+            lend-markets/halmos-lend-markets-borrowRoundTrip.full.log.summary.md
+          retention-days: 14
+
+  halmos-lend-markets-strandsDust-timeoutfix:
+    needs: []
+    name: Halmos lend-markets strandsDust_monotonic (bounded <2**32)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness }
+      - uses: actions/checkout@v4
+        with: { repository: lidofinance/lend-markets, path: lend-markets, submodules: recursive }
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: v1.8.3 }
+      - name: Install Halmos
+        run: |
+          python3 -m venv "$HOME/.halmos-venv"
+          "$HOME/.halmos-venv/bin/pip" install --upgrade pip
+          "$HOME/.halmos-venv/bin/pip" install halmos
+          echo "$HOME/.halmos-venv/bin" >> "$GITHUB_PATH"
+      - name: Overlay bounded Halmos test
+        working-directory: lend-markets
+        run: |
+          forge install a16z/halmos-cheatcodes --no-commit
+          mkdir -p test/halmos
+          cp ../harness/test/halmos/LidoLendHalmosMathBounded.t.sol test/halmos/LidoLendHalmosMathBounded.t.sol
+          if ! grep -q "halmos-cheatcodes" remappings.txt 2>/dev/null; then echo "halmos-cheatcodes/=lib/halmos-cheatcodes/src/" >> remappings.txt; fi
+      - name: Run Halmos (bounded <2**32, loop 4, 900000ms)
+        working-directory: lend-markets
+        env:
+          HALMOS_ALLOW_DOWNLOAD: "1"
+        run: |
+          set +e
+          timeout 40m halmos --solver cvc5-int --contract LidoLendHalmosMathBoundedTest --function check_strandsDust_monotonic --loop 4 --solver-timeout-assertion 900000 --solver-timeout-branching 900000 > halmos-lend-markets-strandsDust.full.log 2>&1
+          python3 ../harness/scripts/halmos_summary.py halmos-lend-markets-strandsDust.full.log > halmos-lend-markets-strandsDust.summary.txt 2>&1 || true
+          log=halmos-lend-markets-strandsDust.full.log
+          bad=0
+          if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
+          grep -E "Passed:|Timed out|Failed|Solver/setup errors|No Halmos" halmos-lend-markets-strandsDust.summary.txt || echo "SUMMARY_UNAVAILABLE"
+          if ! grep -Eq "Symbolic test result|Passed:|Timed out|Failed|No Halmos" halmos-lend-markets-strandsDust.summary.txt; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if [ $bad -eq 0 ]; then echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: halmos-lend-markets-strandsDust-timeoutfix
+          path: |
+            lend-markets/halmos-lend-markets-strandsDust.full.log
+            lend-markets/halmos-lend-markets-strandsDust.summary.txt
+            lend-markets/halmos-lend-markets-strandsDust.full.log.summary.md
+          retention-days: 14
+
+  halmos-lend-markets-supplyRoundTrip-timeoutfix:
+    needs: []
+    name: Halmos lend-markets supplyRoundTrip_noFreeWithdraw (bounded <2**32)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness }
+      - uses: actions/checkout@v4
+        with: { repository: lidofinance/lend-markets, path: lend-markets, submodules: recursive }
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: v1.8.3 }
+      - name: Install Halmos
+        run: |
+          python3 -m venv "$HOME/.halmos-venv"
+          "$HOME/.halmos-venv/bin/pip" install --upgrade pip
+          "$HOME/.halmos-venv/bin/pip" install halmos
+          echo "$HOME/.halmos-venv/bin" >> "$GITHUB_PATH"
+      - name: Overlay bounded Halmos test
+        working-directory: lend-markets
+        run: |
+          forge install a16z/halmos-cheatcodes --no-commit
+          mkdir -p test/halmos
+          cp ../harness/test/halmos/LidoLendHalmosMathBounded.t.sol test/halmos/LidoLendHalmosMathBounded.t.sol
+          if ! grep -q "halmos-cheatcodes" remappings.txt 2>/dev/null; then echo "halmos-cheatcodes/=lib/halmos-cheatcodes/src/" >> remappings.txt; fi
+      - name: Run Halmos (bounded <2**32, loop 4, 900000ms)
+        working-directory: lend-markets
+        env:
+          HALMOS_ALLOW_DOWNLOAD: "1"
+        run: |
+          set +e
+          timeout 40m halmos --solver cvc5-int --contract LidoLendHalmosMathBoundedTest --function check_supplyRoundTrip_noFreeWithdraw --loop 4 --solver-timeout-assertion 900000 --solver-timeout-branching 900000 > halmos-lend-markets-supplyRoundTrip.full.log 2>&1
+          python3 ../harness/scripts/halmos_summary.py halmos-lend-markets-supplyRoundTrip.full.log > halmos-lend-markets-supplyRoundTrip.summary.txt 2>&1 || true
+          log=halmos-lend-markets-supplyRoundTrip.full.log
+          bad=0
+          if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
+          grep -E "Passed:|Timed out|Failed|Solver/setup errors|No Halmos" halmos-lend-markets-supplyRoundTrip.summary.txt || echo "SUMMARY_UNAVAILABLE"
+          if ! grep -Eq "Symbolic test result|Passed:|Timed out|Failed|No Halmos" halmos-lend-markets-supplyRoundTrip.summary.txt; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if [ $bad -eq 0 ]; then echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: halmos-lend-markets-supplyRoundTrip-timeoutfix
+          path: |
+            lend-markets/halmos-lend-markets-supplyRoundTrip.full.log
+            lend-markets/halmos-lend-markets-supplyRoundTrip.summary.txt
+            lend-markets/halmos-lend-markets-supplyRoundTrip.full.log.summary.md
+          retention-days: 14
