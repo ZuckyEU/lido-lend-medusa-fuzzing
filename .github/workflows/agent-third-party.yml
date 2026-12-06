@@ -29,10 +29,9 @@ jobs:
         id: opencode
         run: |
           set +e
-          curl -fsSL https://opencode.ai/install | bash >opencode-install.log 2>&1
+          npm i -g opencode-ai >opencode-install.log 2>&1
           status=$?
           echo "install_exit=$status" >> opencode-install.status
-          if [ -f "$HOME/.opencode/bin/opencode" ]; then echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"; fi
           if command -v opencode >/dev/null 2>&1; then echo "installed=true" >> $GITHUB_OUTPUT; opencode --version > opencode-version.txt 2>&1 || true; else echo "installed=false" >> $GITHUB_OUTPUT; fi
           # do not print logs; artifact only
           echo "OPENCODE_INSTALL_STATUS=$status"
@@ -71,22 +70,28 @@ jobs:
         run: |
           set +e
           export OPENCODE_CONFIG_CONTENT="$(cat $HOME/.config/opencode/opencode.json)"
-          # Best-effort: OpenCode CLI non-interactive API may differ by version; capture full output as artifact.
-          # We avoid browser/UI and do not select functions interactively.
+          opencode run --help > opencode-run-help.txt 2>&1 || true
           for repo in lend-markets lend lend-irm; do
             echo "RUN_REPO=$repo"
-            opencode run --help > opencode-run-help.txt 2>&1 || true
-            # Attempt non-interactive run; if unsupported, record SKIP reason.
-            opencode run -m agentrouter/gpt-4o-mini "Use /tmp/pashov-skills/x-ray, /tmp/pashov-skills/solidity-auditor, /tmp/pashov-skills/fizz as instruction sources (read-only). Analyze targets/$repo for Lido-specific changes vs Morpho Blue, focusing on exit paths, collateral limiting/trailing anchor, settlement queue, guardian signals, controllers. Do not open browser/UI. Output findings as markdown with file/line evidence. If a step requires UI, skip it and explain." > "agent-$repo.full.log" 2>&1
+            timeout 25m opencode run "Use /tmp/pashov-skills/x-ray, /tmp/pashov-skills/solidity-auditor, /tmp/pashov-skills/fizz as instruction sources (read-only). Analyze targets/$repo for Lido-specific changes vs Morpho Blue, focusing on exit paths, collateral limiting/trailing anchor, settlement queue, guardian signals, controllers. Do not open browser/UI. Output findings as markdown with file/line evidence. If a step requires UI, skip it and explain." > "agent-$repo.full.log" 2>&1
             echo "exit=$?" > "agent-$repo.status"
-            echo "RESULT=COMPLETED_OR_SEE_ARTIFACT"
           done
+          # wrapper validation
+          bad=0
+          for repo in lend-markets lend lend-irm; do
+            log="agent-$repo.full.log"
+            if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
+            if [ ! -s "$log" ]; then echo "NO_REAL_SUMMARY $repo"; bad=1; fi
+          done
+          if [ $bad -eq 0 ]; then echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
           exit 0
       - name: Record skip if OpenCode unavailable
         if: steps.opencode.outputs.installed != 'true'
         run: |
           echo "RESULT=SKIP" > agent-skip.txt
           echo "Reason: OpenCode CLI could not be installed headlessly on runner (see opencode-install.log artifact)." >> agent-skip.txt
+          echo "JOB_VALID=no (SKIPPED: opencode not installed headless)" 
+          exit 1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -123,12 +128,32 @@ jobs:
           python3 -m pip install -r /tmp/hound/requirements.txt > hound-install.log 2>&1
           echo "install_exit=$?" > hound-install.status
           cd /tmp/hound
-          timeout 25m python3 -m hound --help > /tmp/hound-help.txt 2>&1
-          # Hound CLI shape may vary; attempt common invocation, else skip with reason.
-          timeout 20m python3 hound.py project create lend-markets /tmp/lend-markets > /tmp/hound-run.log 2>&1
+          python3 -m hound --help > /tmp/hound-help.txt 2>&1 || true
+          python3 hound.py --help >> /tmp/hound-help.txt 2>&1 || true
+          # Try real workflow: project create -> graph build -> audit (time-boxed)
+          export HOUND_PROJECT_DIR=/tmp/hound-projects
+          mkdir -p "$HOUND_PROJECT_DIR"
+          {
+            echo "==CREATE=="
+            timeout 5m python3 hound.py project create lend-markets /tmp/lend-markets
+            echo "==LS=="
+            timeout 2m python3 hound.py project ls || true
+            echo "==GRAPH BUILD=="
+            timeout 10m python3 hound.py graph build lend-markets --auto --files "src/**/*.sol" || timeout 10m python3 hound.py graph build lend-markets --auto
+            echo "==GRAPH LS=="
+            timeout 2m python3 hound.py graph ls lend-markets || true
+            echo "==AUDIT=="
+            timeout 10m python3 hound.py agent audit lend-markets --time-limit 10 || timeout 10m python3 hound.py agent audit lend-markets
+          } > /tmp/hound-run.log 2>&1
           status=$?
           echo "exit=$status" > /tmp/hound-run.status
-          echo "RESULT=COMPLETED_OR_SEE_ARTIFACT"
+          bad=0
+          log=/tmp/hound-run.log
+          if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
+          # real summary heuristic: must contain create/build/audit markers or graph output
+          if ! grep -Eq "==CREATE==|==GRAPH BUILD==|==AUDIT==|Graph|Audit|project" "$log"; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if grep -q "No such command\|Usage:" "$log"; then echo "CLI_MISMATCH"; bad=1; fi
+          if [ $bad -eq 0 ]; then echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
           exit 0
       - uses: actions/upload-artifact@v4
         if: always()
@@ -211,9 +236,33 @@ jobs:
           set +e
           git clone --depth 1 https://github.com/lidofinance/lend-markets.git /tmp/lend-markets
           cd /tmp/lend-markets
-          timeout 20m wake detect all -o /tmp/wake-detect.txt > /tmp/wake-run.log 2>&1
-          echo "exit=$?" > /tmp/wake-run.status
-          echo "RESULT=COMPLETED_OR_SEE_ARTIFACT"
+          # minimal wake config for remappings
+          cat > wake.toml << 'TOML'
+[compiler.solc]
+include_paths = [".", "lib"]
+remappings = [
+  "@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/",
+  "@openzeppelin/contracts-upgradeable/=lib/openzeppelin-contracts-upgradeable/contracts/",
+  "@circuit-breaker/=lib/circuit-breaker/",
+  "@lido-lend-irm/=lib/lend-irm/",
+  "@lido-lend/=lib/lend/",
+  "@vault-v2/=lib/vault-v2/",
+  "forge-std/=lib/vault-v2/lib/forge-std/src/",
+  "@bundler3/=lib/bundler3/",
+  "lib/bundler3/:solmate/=lib/bundler3/lib/permit2/lib/solmate/",
+  "halmos-cheatcodes/=lib/halmos-cheatcodes/src/"
+]
+exclude_paths = ["lib","node_modules","test","script"]
+[detectors]
+exclude_paths = ["lib","node_modules","test","script"]
+TOML
+          timeout 20m wake detect all src -o /tmp/wake-detect.txt > /tmp/wake-run.log 2>&1
+          status=$?
+          echo "exit=$status" > /tmp/wake-run.status
+          bad=0
+          if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" /tmp/wake-run.log; then bad=1; fi
+          if [ ! -s /tmp/wake-run.log ]; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if [ $bad -eq 0 ]; then echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
           exit 0
       - uses: actions/upload-artifact@v4
         if: always()

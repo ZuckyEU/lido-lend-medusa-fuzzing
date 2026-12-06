@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       fuzz_seconds:
-        description: Fuzz timeout per Medusa/Echidna job (seconds)
+        description: Fuzz timeout per Medusa/Echidna job (seconds) - smoke=300, full=7200
         required: false
-        default: "7200"
+        default: "300"
 
 permissions:
   contents: read
@@ -74,14 +74,18 @@ jobs:
       - name: Run Medusa (output redacted to artifact)
         working-directory: lend-markets
         env:
-          FUZZ_SECONDS: ${{ github.event.inputs.fuzz_seconds || '7200' }}
+          FUZZ_SECONDS: ${{ github.event.inputs.fuzz_seconds || '300' }}
         run: |
           set +e
           medusa fuzz --config medusa.json --timeout "$FUZZ_SECONDS" --no-color > medusa-lend-markets.full.log 2>&1
           status=$?
           echo "status=$status" > medusa-lend-markets.status
-          # Public log: PASS/FAIL only (no counterexample details)
-          if grep -q "FAILED" medusa-lend-markets.full.log; then echo "RESULT=FAIL"; else echo "RESULT=PASS_OR_NOFAIL"; fi
+          log=medusa-lend-markets.full.log
+          bad=0
+          if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
+          if grep -q "FAILED" "$log"; then echo "RESULT=FAIL"; bad=1; fi
+          if ! grep -Eq "[0-9]+ test\(s\) passed" "$log"; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if [ $bad -eq 0 ]; then echo "RESULT=PASS"; echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
           echo "exit_code=$status"
           exit 0
       - name: Upload artifact
@@ -143,13 +147,18 @@ jobs:
       - name: Run Medusa (output redacted to artifact)
         working-directory: lend
         env:
-          FUZZ_SECONDS: ${{ github.event.inputs.fuzz_seconds || '7200' }}
+          FUZZ_SECONDS: ${{ github.event.inputs.fuzz_seconds || '300' }}
         run: |
           set +e
           medusa fuzz --config medusa.json --timeout "$FUZZ_SECONDS" --no-color > medusa-lend.full.log 2>&1
           status=$?
           echo "status=$status" > medusa-lend.status
-          if grep -q "FAILED" medusa-lend.full.log; then echo "RESULT=FAIL"; else echo "RESULT=PASS_OR_NOFAIL"; fi
+          log=medusa-lend.full.log
+          bad=0
+          if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
+          if grep -q "FAILED" "$log"; then echo "RESULT=FAIL"; bad=1; fi
+          if ! grep -Eq "[0-9]+ test\(s\) passed" "$log"; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if [ $bad -eq 0 ]; then echo "RESULT=PASS"; echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
           echo "exit_code=$status"
           exit 0
       - uses: actions/upload-artifact@v4
@@ -210,13 +219,18 @@ jobs:
       - name: Run Medusa (output redacted to artifact)
         working-directory: lend-irm
         env:
-          FUZZ_SECONDS: ${{ github.event.inputs.fuzz_seconds || '7200' }}
+          FUZZ_SECONDS: ${{ github.event.inputs.fuzz_seconds || '300' }}
         run: |
           set +e
           medusa fuzz --config medusa.json --timeout "$FUZZ_SECONDS" --no-color > medusa-lend-irm.full.log 2>&1
           status=$?
           echo "status=$status" > medusa-lend-irm.status
-          if grep -q "FAILED" medusa-lend-irm.full.log; then echo "RESULT=FAIL"; else echo "RESULT=PASS_OR_NOFAIL"; fi
+          log=medusa-lend-irm.full.log
+          bad=0
+          if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
+          if grep -q "FAILED" "$log"; then echo "RESULT=FAIL"; bad=1; fi
+          if ! grep -Eq "[0-9]+ test\(s\) passed" "$log"; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if [ $bad -eq 0 ]; then echo "RESULT=PASS"; echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
           echo "exit_code=$status"
           exit 0
       - uses: actions/upload-artifact@v4
@@ -253,6 +267,24 @@ jobs:
           ECHIDNA_BIN="$(find /tmp -type f -name echidna | head -n 1)"
           chmod +x "$ECHIDNA_BIN" && mv "$ECHIDNA_BIN" "$HOME/.local/bin/echidna"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install crytic-compile (same as Medusa)
+        run: |
+          python3 -m venv "$HOME/.medusa-venv"
+          "$HOME/.medusa-venv/bin/pip" install --upgrade pip
+          "$HOME/.medusa-venv/bin/pip" install "crytic-compile==0.4.2" solc-select
+          echo "$HOME/.medusa-venv/bin" >> "$GITHUB_PATH"
+      - name: Install crytic-compile (same as Medusa)
+        run: |
+          python3 -m venv "$HOME/.medusa-venv"
+          "$HOME/.medusa-venv/bin/pip" install --upgrade pip
+          "$HOME/.medusa-venv/bin/pip" install "crytic-compile==0.4.2" solc-select
+          echo "$HOME/.medusa-venv/bin" >> "$GITHUB_PATH"
+      - name: Install crytic-compile (same as Medusa)
+        run: |
+          python3 -m venv "$HOME/.medusa-venv"
+          "$HOME/.medusa-venv/bin/pip" install --upgrade pip
+          "$HOME/.medusa-venv/bin/pip" install "crytic-compile==0.4.2" solc-select
+          echo "$HOME/.medusa-venv/bin" >> "$GITHUB_PATH"
       - name: Overlay harness
         run: |
           mkdir -p lend-markets/test/medusa
@@ -269,16 +301,26 @@ jobs:
       - name: Build target
         working-directory: lend-markets
         run: forge build test/medusa/LidoLendMedusa.sol --force
+      - name: Check tool versions
+        working-directory: lend-markets
+        run: |
+          echidna --version
+          crytic-compile --help | head -n 2
       - name: Run Echidna (output redacted to artifact)
         working-directory: lend-markets
         env:
-          FUZZ_SECONDS: ${{ github.event.inputs.fuzz_seconds || '7200' }}
+          FUZZ_SECONDS: ${{ github.event.inputs.fuzz_seconds || '300' }}
         run: |
           set +e
           timeout "${FUZZ_SECONDS}s" echidna . --contract LidoLendMedusa --config echidna.yaml > echidna-lend-markets.full.log 2>&1
           status=$?
           echo "status=$status" > echidna-lend-markets.status
-          if grep -E "failed!|ASSERTION" echidna-lend-markets.full.log | grep -q "failed"; then echo "RESULT=FAIL"; else echo "RESULT=PASS_OR_NOFAIL"; fi
+          log=echidna-lend-markets.full.log
+          bad=0
+          if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
+          if grep -E "failed!|ASSERTION.*failed" "$log" | grep -q "failed"; then echo "RESULT=FAIL"; bad=1; fi
+          if ! grep -Eq ": (passing|failing)|tests:|passing" "$log"; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if [ $bad -eq 0 ]; then echo "RESULT=PASS"; echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
           echo "exit_code=$status"
           exit 0
       - uses: actions/upload-artifact@v4
@@ -315,6 +357,24 @@ jobs:
           ECHIDNA_BIN="$(find /tmp -type f -name echidna | head -n 1)"
           chmod +x "$ECHIDNA_BIN" && mv "$ECHIDNA_BIN" "$HOME/.local/bin/echidna"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install crytic-compile (same as Medusa)
+        run: |
+          python3 -m venv "$HOME/.medusa-venv"
+          "$HOME/.medusa-venv/bin/pip" install --upgrade pip
+          "$HOME/.medusa-venv/bin/pip" install "crytic-compile==0.4.2" solc-select
+          echo "$HOME/.medusa-venv/bin" >> "$GITHUB_PATH"
+      - name: Install crytic-compile (same as Medusa)
+        run: |
+          python3 -m venv "$HOME/.medusa-venv"
+          "$HOME/.medusa-venv/bin/pip" install --upgrade pip
+          "$HOME/.medusa-venv/bin/pip" install "crytic-compile==0.4.2" solc-select
+          echo "$HOME/.medusa-venv/bin" >> "$GITHUB_PATH"
+      - name: Install crytic-compile (same as Medusa)
+        run: |
+          python3 -m venv "$HOME/.medusa-venv"
+          "$HOME/.medusa-venv/bin/pip" install --upgrade pip
+          "$HOME/.medusa-venv/bin/pip" install "crytic-compile==0.4.2" solc-select
+          echo "$HOME/.medusa-venv/bin" >> "$GITHUB_PATH"
       - name: Overlay harness
         run: |
           mkdir -p lend/test/medusa
@@ -331,16 +391,26 @@ jobs:
       - name: Build target
         working-directory: lend
         run: forge build test/medusa/LendCoreMedusa.sol --force
+      - name: Check tool versions
+        working-directory: lend
+        run: |
+          echidna --version
+          crytic-compile --help | head -n 2
       - name: Run Echidna (output redacted to artifact)
         working-directory: lend
         env:
-          FUZZ_SECONDS: ${{ github.event.inputs.fuzz_seconds || '7200' }}
+          FUZZ_SECONDS: ${{ github.event.inputs.fuzz_seconds || '300' }}
         run: |
           set +e
           timeout "${FUZZ_SECONDS}s" echidna . --contract LendCoreMedusa --config echidna.yaml > echidna-lend.full.log 2>&1
           status=$?
           echo "status=$status" > echidna-lend.status
-          if grep -E "failed!" echidna-lend.full.log | grep -q "failed!"; then echo "RESULT=FAIL"; else echo "RESULT=PASS_OR_NOFAIL"; fi
+          log=echidna-lend.full.log
+          bad=0
+          if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
+          if grep -E "failed!|ASSERTION.*failed" "$log" | grep -q "failed"; then echo "RESULT=FAIL"; bad=1; fi
+          if ! grep -Eq ": (passing|failing)|tests:|passing" "$log"; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if [ $bad -eq 0 ]; then echo "RESULT=PASS"; echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
           echo "exit_code=$status"
           exit 0
       - uses: actions/upload-artifact@v4
@@ -377,6 +447,24 @@ jobs:
           ECHIDNA_BIN="$(find /tmp -type f -name echidna | head -n 1)"
           chmod +x "$ECHIDNA_BIN" && mv "$ECHIDNA_BIN" "$HOME/.local/bin/echidna"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install crytic-compile (same as Medusa)
+        run: |
+          python3 -m venv "$HOME/.medusa-venv"
+          "$HOME/.medusa-venv/bin/pip" install --upgrade pip
+          "$HOME/.medusa-venv/bin/pip" install "crytic-compile==0.4.2" solc-select
+          echo "$HOME/.medusa-venv/bin" >> "$GITHUB_PATH"
+      - name: Install crytic-compile (same as Medusa)
+        run: |
+          python3 -m venv "$HOME/.medusa-venv"
+          "$HOME/.medusa-venv/bin/pip" install --upgrade pip
+          "$HOME/.medusa-venv/bin/pip" install "crytic-compile==0.4.2" solc-select
+          echo "$HOME/.medusa-venv/bin" >> "$GITHUB_PATH"
+      - name: Install crytic-compile (same as Medusa)
+        run: |
+          python3 -m venv "$HOME/.medusa-venv"
+          "$HOME/.medusa-venv/bin/pip" install --upgrade pip
+          "$HOME/.medusa-venv/bin/pip" install "crytic-compile==0.4.2" solc-select
+          echo "$HOME/.medusa-venv/bin" >> "$GITHUB_PATH"
       - name: Overlay harness
         run: |
           mkdir -p lend-irm/test/medusa
@@ -393,16 +481,26 @@ jobs:
       - name: Build target
         working-directory: lend-irm
         run: forge build test/medusa/LendIrmMedusa.sol --force
+      - name: Check tool versions
+        working-directory: lend-irm
+        run: |
+          echidna --version
+          crytic-compile --help | head -n 2
       - name: Run Echidna (output redacted to artifact)
         working-directory: lend-irm
         env:
-          FUZZ_SECONDS: ${{ github.event.inputs.fuzz_seconds || '7200' }}
+          FUZZ_SECONDS: ${{ github.event.inputs.fuzz_seconds || '300' }}
         run: |
           set +e
           timeout "${FUZZ_SECONDS}s" echidna . --contract LendIrmMedusa --config echidna.yaml > echidna-lend-irm.full.log 2>&1
           status=$?
           echo "status=$status" > echidna-lend-irm.status
-          if grep -E "failed!" echidna-lend-irm.full.log | grep -q "failed!"; then echo "RESULT=FAIL"; else echo "RESULT=PASS_OR_NOFAIL"; fi
+          log=echidna-lend-irm.full.log
+          bad=0
+          if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
+          if grep -E "failed!|ASSERTION.*failed" "$log" | grep -q "failed"; then echo "RESULT=FAIL"; bad=1; fi
+          if ! grep -Eq ": (passing|failing)|tests:|passing" "$log"; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if [ $bad -eq 0 ]; then echo "RESULT=PASS"; echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
           echo "exit_code=$status"
           exit 0
       - uses: actions/upload-artifact@v4
@@ -453,9 +551,35 @@ jobs:
           timeout 100m halmos --solver cvc5-int --contract LidoLendHalmosMathTest --loop 4 --solver-timeout-assertion 120000 --solver-timeout-branching 120000 > halmos-lend-markets.full.log 2>&1
           status=$?
           python3 ../harness/scripts/halmos_summary.py halmos-lend-markets.full.log > halmos-lend-markets.summary.txt 2>&1 || true
-          # Public log: only PASS/FAIL/summary counts
+          log=halmos-lend-markets.full.log
+          bad=0
+          if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
           grep -E "Passed:|Timed out|Failed|Solver/setup errors|No Halmos" halmos-lend-markets.summary.txt || echo "SUMMARY_UNAVAILABLE"
+          if ! grep -Eq "Symbolic test result|Passed:|Timed out|Failed|No Halmos" halmos-lend-markets.summary.txt; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if [ $bad -eq 0 ]; then echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
           echo "exit_code=$status"
+          exit 0
+      - name: Halmos timeout-fix (per-function, 900000ms, loop 4)
+        working-directory: lend-markets
+        env:
+          HALMOS_ALLOW_DOWNLOAD: "1"
+        run: |
+          set +e
+          # Bounds: existing harness already uses vm.assume(... <= 1e24) for all these properties (no unbounded inputs).
+          # Bounded proofs are weaker than unbounded; 1e24 chosen to keep cvc5-int tractable.
+          for fn in check_borrowRoundTrip_noDebtUnderstatement check_strandsDust_monotonic check_supplyRoundTrip_noFreeWithdraw; do
+            echo "== $fn =="
+            timeout 30m halmos --solver cvc5-int --contract LidoLendHalmosMathTest --function "$fn" --loop 4 --solver-timeout-assertion 900000 --solver-timeout-branching 900000 > "halmos-lend-markets-${fn}.full.log" 2>&1
+            st=$?
+            python3 ../harness/scripts/halmos_summary.py "halmos-lend-markets-${fn}.full.log" > "halmos-lend-markets-${fn}.summary.txt" 2>&1 || true
+            log="halmos-lend-markets-${fn}.full.log"
+            bad=0
+            if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
+            if ! grep -Eq "Symbolic test result|Passed:|Timed out|Failed" "$log" && ! grep -q "No Halmos" "halmos-lend-markets-${fn}.summary.txt" 2>/dev/null; then echo "NO_REAL_SUMMARY $fn"; bad=1; fi
+            grep -E "Passed:|Timed out|Failed|Solver/setup errors|No Halmos" "halmos-lend-markets-${fn}.summary.txt" || echo "SUMMARY_UNAVAILABLE $fn"
+            if [ $bad -ne 0 ]; then echo "JOB_VALID=no ($fn)"; exit 1; fi
+          done
+          echo "JOB_VALID=yes"
           exit 0
       - uses: actions/upload-artifact@v4
         if: always()
@@ -465,6 +589,9 @@ jobs:
             lend-markets/halmos-lend-markets.full.log
             lend-markets/halmos-lend-markets.full.log.summary.md
             lend-markets/halmos-lend-markets.summary.txt
+            lend-markets/halmos-lend-markets-check_*.full.log
+            lend-markets/halmos-lend-markets-check_*.summary.txt
+            lend-markets/halmos-lend-markets-check_*.full.log.summary.md
             lend-markets/test/halmos/**
           retention-days: 14
 
@@ -505,8 +632,29 @@ jobs:
           timeout 100m halmos --solver cvc5-int --contract LendCoreHalmosMathTest --loop 3 --solver-timeout-assertion 60000 --solver-timeout-branching 60000 > halmos-lend.full.log 2>&1
           status=$?
           python3 ../harness/scripts/halmos_summary.py halmos-lend.full.log > halmos-lend.summary.txt 2>&1 || true
+          log=halmos-lend.full.log
+          bad=0
+          if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
           grep -E "Passed:|Timed out|Failed|Solver/setup errors|No Halmos" halmos-lend.summary.txt || echo "SUMMARY_UNAVAILABLE"
+          if ! grep -Eq "Symbolic test result|Passed:|Timed out|Failed|No Halmos" halmos-lend.summary.txt; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if [ $bad -eq 0 ]; then echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
           echo "exit_code=$status"
+          exit 0
+      - name: Run Halmos timeout-fix (withdrawSharesUp_coversAssets)
+        working-directory: lend
+        env:
+          HALMOS_ALLOW_DOWNLOAD: "1"
+        run: |
+          set +e
+          timeout 30m halmos --solver cvc5-int --contract LendCoreHalmosMathTest --function check_withdrawSharesUp_coversAssets --loop 4 --solver-timeout-assertion 900000 --solver-timeout-branching 900000 > halmos-lend-withdraw-timeoutfix.full.log 2>&1
+          status=$?
+          python3 ../harness/scripts/halmos_summary.py halmos-lend-withdraw-timeoutfix.full.log > halmos-lend-withdraw-timeoutfix.summary.txt 2>&1 || true
+          log=halmos-lend-withdraw-timeoutfix.full.log
+          bad=0
+          if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
+          if ! grep -Eq "Symbolic test result|Passed:|Timed out|Failed" "$log" && ! grep -q "No Halmos" halmos-lend-withdraw-timeoutfix.summary.txt 2>/dev/null; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          grep -E "Passed:|Timed out|Failed|Solver/setup errors|No Halmos" halmos-lend-withdraw-timeoutfix.summary.txt || echo "SUMMARY_UNAVAILABLE"
+          if [ $bad -eq 0 ]; then echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
           exit 0
       - uses: actions/upload-artifact@v4
         if: always()
@@ -516,6 +664,9 @@ jobs:
             lend/halmos-lend.full.log
             lend/halmos-lend.full.log.summary.md
             lend/halmos-lend.summary.txt
+            lend/halmos-lend-withdraw-timeoutfix.full.log
+            lend/halmos-lend-withdraw-timeoutfix.summary.txt
+            lend/halmos-lend-withdraw-timeoutfix.full.log.summary.md
             lend/test/halmos/**
           retention-days: 14
 
@@ -556,7 +707,12 @@ jobs:
           timeout 100m halmos --solver cvc5-int --contract LendIrmHalmosTest --loop 3 --solver-timeout-assertion 60000 --solver-timeout-branching 60000 > halmos-lend-irm.full.log 2>&1
           status=$?
           python3 ../harness/scripts/halmos_summary.py halmos-lend-irm.full.log > halmos-lend-irm.summary.txt 2>&1 || true
+          log=halmos-lend-irm.full.log
+          bad=0
+          if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
           grep -E "Passed:|Timed out|Failed|Solver/setup errors|No Halmos" halmos-lend-irm.summary.txt || echo "SUMMARY_UNAVAILABLE"
+          if ! grep -Eq "Symbolic test result|Passed:|Timed out|Failed|No Halmos" halmos-lend-irm.summary.txt; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if [ $bad -eq 0 ]; then echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
           echo "exit_code=$status"
           exit 0
       - uses: actions/upload-artifact@v4
