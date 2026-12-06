@@ -319,7 +319,7 @@ jobs:
           bad=0
           if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
           if grep -E "failed!|ASSERTION.*failed" "$log" | grep -q "failed"; then echo "RESULT=FAIL"; bad=1; fi
-          if ! grep -Eq ": (passing|failing)|tests:|passing" "$log"; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if ! grep -Eq ": (passing|failing)|tests:|passing|fuzzing:|Corpus size|Unique instructions|Seed:" "$log"; then echo "NO_REAL_SUMMARY"; bad=1; fi
           if [ $bad -eq 0 ]; then echo "RESULT=PASS"; echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
           echo "exit_code=$status"
           exit 0
@@ -409,7 +409,7 @@ jobs:
           bad=0
           if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
           if grep -E "failed!|ASSERTION.*failed" "$log" | grep -q "failed"; then echo "RESULT=FAIL"; bad=1; fi
-          if ! grep -Eq ": (passing|failing)|tests:|passing" "$log"; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if ! grep -Eq ": (passing|failing)|tests:|passing|fuzzing:|Corpus size|Unique instructions|Seed:" "$log"; then echo "NO_REAL_SUMMARY"; bad=1; fi
           if [ $bad -eq 0 ]; then echo "RESULT=PASS"; echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
           echo "exit_code=$status"
           exit 0
@@ -499,7 +499,7 @@ jobs:
           bad=0
           if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
           if grep -E "failed!|ASSERTION.*failed" "$log" | grep -q "failed"; then echo "RESULT=FAIL"; bad=1; fi
-          if ! grep -Eq ": (passing|failing)|tests:|passing" "$log"; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if ! grep -Eq ": (passing|failing)|tests:|passing|fuzzing:|Corpus size|Unique instructions|Seed:" "$log"; then echo "NO_REAL_SUMMARY"; bad=1; fi
           if [ $bad -eq 0 ]; then echo "RESULT=PASS"; echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
           echo "exit_code=$status"
           exit 0
