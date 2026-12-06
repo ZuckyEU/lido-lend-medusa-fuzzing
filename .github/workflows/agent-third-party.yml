@@ -237,25 +237,7 @@ jobs:
           git clone --depth 1 https://github.com/lidofinance/lend-markets.git /tmp/lend-markets
           cd /tmp/lend-markets
           # minimal wake config for remappings
-          cat > wake.toml << 'TOML'
-[compiler.solc]
-include_paths = [".", "lib"]
-remappings = [
-  "@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/",
-  "@openzeppelin/contracts-upgradeable/=lib/openzeppelin-contracts-upgradeable/contracts/",
-  "@circuit-breaker/=lib/circuit-breaker/",
-  "@lido-lend-irm/=lib/lend-irm/",
-  "@lido-lend/=lib/lend/",
-  "@vault-v2/=lib/vault-v2/",
-  "forge-std/=lib/vault-v2/lib/forge-std/src/",
-  "@bundler3/=lib/bundler3/",
-  "lib/bundler3/:solmate/=lib/bundler3/lib/permit2/lib/solmate/",
-  "halmos-cheatcodes/=lib/halmos-cheatcodes/src/"
-]
-exclude_paths = ["lib","node_modules","test","script"]
-[detectors]
-exclude_paths = ["lib","node_modules","test","script"]
-TOML
+          python3 -c "from pathlib import Path; Path('wake.toml').write_text('[compiler.solc]\ninclude_paths=[\".\",\"lib\"]\nremappings=[\"@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/\",\"@openzeppelin/contracts-upgradeable/=lib/openzeppelin-contracts-upgradeable/contracts/\",\"@circuit-breaker/=lib/circuit-breaker/\",\"@lido-lend-irm/=lib/lend-irm/\",\"@lido-lend/=lib/lend/\",\"@vault-v2/=lib/vault-v2/\",\"forge-std/=lib/vault-v2/lib/forge-std/src/\",\"@bundler3/=lib/bundler3/\",\"lib/bundler3/:solmate/=lib/bundler3/lib/permit2/lib/solmate/\",\"halmos-cheatcodes/=lib/halmos-cheatcodes/src/\"]\nexclude_paths=[\"lib\",\"node_modules\",\"test\",\"script\"]\n[detectors]\nexclude_paths=[\"lib\",\"node_modules\",\"test\",\"script\"]\n')" 
           timeout 20m wake detect all src -o /tmp/wake-detect.txt > /tmp/wake-run.log 2>&1
           status=$?
           echo "exit=$status" > /tmp/wake-run.status
