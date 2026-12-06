@@ -1,0 +1,196 @@
+name: Echidna rerun (fix)
+
+on:
+  workflow_dispatch:
+    inputs:
+      fuzz_seconds:
+        description: Fuzz timeout per Echidna job (seconds)
+        required: false
+        default: "7200"
+
+permissions:
+  contents: read
+
+jobs:
+  echidna-lend-markets:
+    name: Echidna lend-markets
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness }
+      - uses: actions/checkout@v4
+        with:
+          repository: lidofinance/lend-markets
+          path: lend-markets
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: v1.8.3 }
+      - name: Install Echidna
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -L "https://github.com/crytic/echidna/releases/download/v2.2.7/echidna-2.2.7-x86_64-linux.tar.gz" -o /tmp/echidna.tar.gz
+          tar -xzf /tmp/echidna.tar.gz -C /tmp
+          ECHIDNA_BIN="$(find /tmp -type f -name echidna | head -n 1)"
+          chmod +x "$ECHIDNA_BIN" && mv "$ECHIDNA_BIN" "$HOME/.local/bin/echidna"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Overlay harness
+        run: |
+          mkdir -p lend-markets/test/medusa
+          cp harness/test/medusa/LidoLendMedusa.sol lend-markets/test/medusa/LidoLendMedusa.sol
+          cat > lend-markets/echidna.yaml <<'YAML'
+          testMode: assertion
+          testLimit: 1000000000
+          seqLen: 100
+          shrinkLimit: 5000
+          corpusDir: echidna-corpus
+          coverage: true
+          cryticArgs: ["--compile-force-framework","foundry","--foundry-compile-all","--foundry-out-directory","out"]
+          YAML
+      - name: Build target
+        working-directory: lend-markets
+        run: forge build test/medusa/LidoLendMedusa.sol --force
+      - name: Run Echidna (output redacted to artifact)
+        working-directory: lend-markets
+        env:
+          FUZZ_SECONDS: ${{ github.event.inputs.fuzz_seconds || '7200' }}
+        run: |
+          set +e
+          timeout "${FUZZ_SECONDS}s" echidna . --contract LidoLendMedusa --config echidna.yaml > echidna-lend-markets.full.log 2>&1
+          status=$?
+          echo "status=$status" > echidna-lend-markets.status
+          if grep -E "failed!" echidna-lend-markets.full.log | grep -q "failed!"; then echo "RESULT=FAIL"; else echo "RESULT=PASS_OR_NOFAIL"; fi
+          echo "exit_code=$status"
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: echidna-lend-markets
+          path: |
+            lend-markets/echidna-lend-markets.full.log
+            lend-markets/echidna-lend-markets.status
+            lend-markets/echidna-corpus/**
+            lend-markets/test/medusa/**
+          retention-days: 14
+
+  echidna-lend:
+    name: Echidna lend
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness }
+      - uses: actions/checkout@v4
+        with:
+          repository: lidofinance/lend
+          path: lend
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: v1.8.3 }
+      - name: Install Echidna
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -L "https://github.com/crytic/echidna/releases/download/v2.2.7/echidna-2.2.7-x86_64-linux.tar.gz" -o /tmp/echidna.tar.gz
+          tar -xzf /tmp/echidna.tar.gz -C /tmp
+          ECHIDNA_BIN="$(find /tmp -type f -name echidna | head -n 1)"
+          chmod +x "$ECHIDNA_BIN" && mv "$ECHIDNA_BIN" "$HOME/.local/bin/echidna"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Overlay harness
+        run: |
+          mkdir -p lend/test/medusa
+          cp harness/test/medusa/LendCoreMedusa.sol lend/test/medusa/LendCoreMedusa.sol
+          cat > lend/echidna.yaml <<'YAML'
+          testMode: assertion
+          testLimit: 1000000000
+          seqLen: 100
+          shrinkLimit: 5000
+          corpusDir: echidna-corpus
+          coverage: true
+          cryticArgs: ["--compile-force-framework","foundry","--foundry-compile-all","--foundry-out-directory","out"]
+          YAML
+      - name: Build target
+        working-directory: lend
+        run: forge build test/medusa/LendCoreMedusa.sol --force
+      - name: Run Echidna (output redacted to artifact)
+        working-directory: lend
+        env:
+          FUZZ_SECONDS: ${{ github.event.inputs.fuzz_seconds || '7200' }}
+        run: |
+          set +e
+          timeout "${FUZZ_SECONDS}s" echidna . --contract LendCoreMedusa --config echidna.yaml > echidna-lend.full.log 2>&1
+          status=$?
+          echo "status=$status" > echidna-lend.status
+          if grep -E "failed!" echidna-lend.full.log | grep -q "failed!"; then echo "RESULT=FAIL"; else echo "RESULT=PASS_OR_NOFAIL"; fi
+          echo "exit_code=$status"
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: echidna-lend
+          path: |
+            lend/echidna-lend.full.log
+            lend/echidna-lend.status
+            lend/echidna-corpus/**
+            lend/test/medusa/**
+          retention-days: 14
+
+  echidna-lend-irm:
+    name: Echidna lend-irm
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness }
+      - uses: actions/checkout@v4
+        with:
+          repository: lidofinance/lend-irm
+          path: lend-irm
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: v1.8.3 }
+      - name: Install Echidna
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -L "https://github.com/crytic/echidna/releases/download/v2.2.7/echidna-2.2.7-x86_64-linux.tar.gz" -o /tmp/echidna.tar.gz
+          tar -xzf /tmp/echidna.tar.gz -C /tmp
+          ECHIDNA_BIN="$(find /tmp -type f -name echidna | head -n 1)"
+          chmod +x "$ECHIDNA_BIN" && mv "$ECHIDNA_BIN" "$HOME/.local/bin/echidna"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Overlay harness
+        run: |
+          mkdir -p lend-irm/test/medusa
+          cp harness/test/medusa/LendIrmMedusa.sol lend-irm/test/medusa/LendIrmMedusa.sol
+          cat > lend-irm/echidna.yaml <<'YAML'
+          testMode: assertion
+          testLimit: 1000000000
+          seqLen: 100
+          shrinkLimit: 5000
+          corpusDir: echidna-corpus
+          coverage: true
+          cryticArgs: ["--compile-force-framework","foundry","--foundry-compile-all","--foundry-out-directory","out"]
+          YAML
+      - name: Build target
+        working-directory: lend-irm
+        run: forge build test/medusa/LendIrmMedusa.sol --force
+      - name: Run Echidna (output redacted to artifact)
+        working-directory: lend-irm
+        env:
+          FUZZ_SECONDS: ${{ github.event.inputs.fuzz_seconds || '7200' }}
+        run: |
+          set +e
+          timeout "${FUZZ_SECONDS}s" echidna . --contract LendIrmMedusa --config echidna.yaml > echidna-lend-irm.full.log 2>&1
+          status=$?
+          echo "status=$status" > echidna-lend-irm.status
+          if grep -E "failed!" echidna-lend-irm.full.log | grep -q "failed!"; then echo "RESULT=FAIL"; else echo "RESULT=PASS_OR_NOFAIL"; fi
+          echo "exit_code=$status"
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: echidna-lend-irm
+          path: |
+            lend-irm/echidna-lend-irm.full.log
+            lend-irm/echidna-lend-irm.status
+            lend-irm/echidna-corpus/**
+            lend-irm/test/medusa/**
+          retention-days: 14
