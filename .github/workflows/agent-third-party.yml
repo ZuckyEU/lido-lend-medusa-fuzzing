@@ -130,6 +130,21 @@ jobs:
           cd /tmp/hound
           python3 -m hound --help > /tmp/hound-help.txt 2>&1 || true
           python3 hound.py --help >> /tmp/hound-help.txt 2>&1 || true
+          # Minimal config (keys from env; not printed)
+          mkdir -p ~/.hound
+          python3 - <<'PY'
+          import os, pathlib, yaml
+          cfg = {
+            'models': {
+              'graph': {'provider':'openai','model':'gpt-4o-mini','base_url':os.environ.get('OPENAI_BASE_URL','https://api.openai.com/v1'),'api_key_env':'OPENAI_API_KEY'},
+              'agent': {'provider':'openai','model':'gpt-4o-mini','base_url':os.environ.get('OPENAI_BASE_URL','https://api.openai.com/v1'),'api_key_env':'OPENAI_API_KEY'},
+              'default': {'provider':'openai','model':'gpt-4o-mini','base_url':os.environ.get('OPENAI_BASE_URL','https://api.openai.com/v1'),'api_key_env':'OPENAI_API_KEY'},
+            }
+          }
+          pathlib.Path('config.yaml').write_text(yaml.safe_dump(cfg))
+          pathlib.Path(os.path.expanduser('~/.hound/config.yaml')).write_text(yaml.safe_dump(cfg))
+          print('CONFIG_WRITTEN')
+          PY
           # Try real workflow: project create -> graph build -> audit (time-boxed)
           export HOUND_PROJECT_DIR=/tmp/hound-projects
           mkdir -p "$HOUND_PROJECT_DIR"
@@ -149,10 +164,11 @@ jobs:
           echo "exit=$status" > /tmp/hound-run.status
           bad=0
           log=/tmp/hound-run.log
-          if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
-          # real summary heuristic: must contain create/build/audit markers or graph output
-          if ! grep -Eq "==CREATE==|==GRAPH BUILD==|==AUDIT==|Graph|Audit|project" "$log"; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address|Traceback|Model profile .* not found|Error during graph building" "$log"; then bad=1; fi
+          # real summary heuristic: must contain create/build/audit markers and no fatal graph/audit error
+          if ! grep -Eq "==CREATE==|==GRAPH BUILD==|==AUDIT==" "$log"; then echo "NO_REAL_SUMMARY"; bad=1; fi
           if grep -q "No such command\|Usage:" "$log"; then echo "CLI_MISMATCH"; bad=1; fi
+          if grep -Eq "Error during graph building|No graphs found|AuthenticationError|API key" "$log"; then echo "HOUND_RUN_FAILED"; bad=1; fi
           if [ $bad -eq 0 ]; then echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
           exit 0
       - uses: actions/upload-artifact@v4

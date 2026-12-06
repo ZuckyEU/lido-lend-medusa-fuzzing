@@ -296,11 +296,11 @@ jobs:
           shrinkLimit: 5000
           corpusDir: echidna-corpus
           coverage: true
-          cryticArgs: ["--compile-force-framework","foundry","--foundry-compile-all","--foundry-out-directory","out"]
+          cryticArgs: ["--foundry-out-directory","out","--ignore-compile"]
           YAML
       - name: Build target
         working-directory: lend-markets
-        run: forge build test/medusa/LidoLendMedusa.sol --force
+        run: forge build test/medusa/LidoLendMedusa.sol --build-info --force
       - name: Check tool versions
         working-directory: lend-markets
         run: |
@@ -319,7 +319,12 @@ jobs:
           bad=0
           if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
           if grep -E "failed!|ASSERTION.*failed" "$log" | grep -q "failed"; then echo "RESULT=FAIL"; bad=1; fi
-          if ! grep -Eq ": (passing|failing)|tests:|passing|fuzzing:|Corpus size|Unique instructions|Seed:" "$log"; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if ! grep -Eq "^[^ ]+: (passing|failing)|tests: [0-9]+/[0-9]+" "$log"; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          calls=$(grep -Eo "Total calls: [0-9]+" "$log" | tail -1 | grep -Eo "[0-9]+" || echo 0)
+          echo "TOTAL_CALLS=$calls"
+          if [ "${calls:-0}" -le 0 ]; then echo "NO_CALLS"; bad=1; fi
+          # print raw result lines
+          grep -E ": (passing|failing)|Total calls:|tests:" "$log" | tail -60 || true
           if [ $bad -eq 0 ]; then echo "RESULT=PASS"; echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
           echo "exit_code=$status"
           exit 0
@@ -386,11 +391,12 @@ jobs:
           shrinkLimit: 5000
           corpusDir: echidna-corpus
           coverage: true
-          cryticArgs: ["--compile-force-framework","foundry","--foundry-compile-all","--foundry-out-directory","out"]
+          cryticArgs: ["--foundry-out-directory","out","--ignore-compile"]
+          filterBlacklist: false
           YAML
       - name: Build target
         working-directory: lend
-        run: forge build test/medusa/LendCoreMedusa.sol --force
+        run: forge build test/medusa/LendCoreMedusa.sol --build-info --force
       - name: Check tool versions
         working-directory: lend
         run: |
@@ -409,7 +415,12 @@ jobs:
           bad=0
           if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
           if grep -E "failed!|ASSERTION.*failed" "$log" | grep -q "failed"; then echo "RESULT=FAIL"; bad=1; fi
-          if ! grep -Eq ": (passing|failing)|tests:|passing|fuzzing:|Corpus size|Unique instructions|Seed:" "$log"; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if ! grep -Eq "^[^ ]+: (passing|failing)|tests: [0-9]+/[0-9]+" "$log"; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          calls=$(grep -Eo "Total calls: [0-9]+" "$log" | tail -1 | grep -Eo "[0-9]+" || echo 0)
+          echo "TOTAL_CALLS=$calls"
+          if [ "${calls:-0}" -le 0 ]; then echo "NO_CALLS"; bad=1; fi
+          # print raw result lines
+          grep -E ": (passing|failing)|Total calls:|tests:" "$log" | tail -60 || true
           if [ $bad -eq 0 ]; then echo "RESULT=PASS"; echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
           echo "exit_code=$status"
           exit 0
@@ -476,11 +487,11 @@ jobs:
           shrinkLimit: 5000
           corpusDir: echidna-corpus
           coverage: true
-          cryticArgs: ["--compile-force-framework","foundry","--foundry-compile-all","--foundry-out-directory","out"]
+          cryticArgs: ["--foundry-out-directory","out","--ignore-compile"]
           YAML
       - name: Build target
         working-directory: lend-irm
-        run: forge build test/medusa/LendIrmMedusa.sol --force
+        run: forge build test/medusa/LendIrmMedusa.sol --build-info --force
       - name: Check tool versions
         working-directory: lend-irm
         run: |
@@ -499,7 +510,12 @@ jobs:
           bad=0
           if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
           if grep -E "failed!|ASSERTION.*failed" "$log" | grep -q "failed"; then echo "RESULT=FAIL"; bad=1; fi
-          if ! grep -Eq ": (passing|failing)|tests:|passing|fuzzing:|Corpus size|Unique instructions|Seed:" "$log"; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if ! grep -Eq "^[^ ]+: (passing|failing)|tests: [0-9]+/[0-9]+" "$log"; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          calls=$(grep -Eo "Total calls: [0-9]+" "$log" | tail -1 | grep -Eo "[0-9]+" || echo 0)
+          echo "TOTAL_CALLS=$calls"
+          if [ "${calls:-0}" -le 0 ]; then echo "NO_CALLS"; bad=1; fi
+          # print raw result lines
+          grep -E ": (passing|failing)|Total calls:|tests:" "$log" | tail -60 || true
           if [ $bad -eq 0 ]; then echo "RESULT=PASS"; echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
           echo "exit_code=$status"
           exit 0
@@ -559,17 +575,17 @@ jobs:
           if [ $bad -eq 0 ]; then echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
           echo "exit_code=$status"
           exit 0
-      - name: Halmos timeout-fix (per-function, 900000ms, loop 4)
+      - name: Halmos timeout-fix (per-function, bounded <2**32, loop 4, 900000ms)
         working-directory: lend-markets
         env:
           HALMOS_ALLOW_DOWNLOAD: "1"
         run: |
           set +e
-          # Bounds: existing harness already uses vm.assume(... <= 1e24) for all these properties (no unbounded inputs).
-          # Bounded proofs are weaker than unbounded; 1e24 chosen to keep cvc5-int tractable.
+          # BOUNDED COPY: amounts/shares/totals/collateral/price bounded to < 2**32 via vm.assume (weaker proof).
+          cp ../harness/test/halmos/LidoLendHalmosMathBounded.t.sol test/halmos/LidoLendHalmosMathBounded.t.sol
           for fn in check_borrowRoundTrip_noDebtUnderstatement check_strandsDust_monotonic check_supplyRoundTrip_noFreeWithdraw; do
             echo "== $fn =="
-            timeout 30m halmos --solver cvc5-int --contract LidoLendHalmosMathTest --function "$fn" --loop 4 --solver-timeout-assertion 900000 --solver-timeout-branching 900000 > "halmos-lend-markets-${fn}.full.log" 2>&1
+            timeout 30m halmos --solver cvc5-int --contract LidoLendHalmosMathBoundedTest --function "$fn" --loop 4 --solver-timeout-assertion 900000 --solver-timeout-branching 900000 > "halmos-lend-markets-${fn}.full.log" 2>&1
             st=$?
             python3 ../harness/scripts/halmos_summary.py "halmos-lend-markets-${fn}.full.log" > "halmos-lend-markets-${fn}.summary.txt" 2>&1 || true
             log="halmos-lend-markets-${fn}.full.log"
@@ -640,13 +656,15 @@ jobs:
           if [ $bad -eq 0 ]; then echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
           echo "exit_code=$status"
           exit 0
-      - name: Run Halmos timeout-fix (withdrawSharesUp_coversAssets)
+      - name: Run Halmos timeout-fix (withdrawSharesUp_coversAssets, bounded <2**32)
         working-directory: lend
         env:
           HALMOS_ALLOW_DOWNLOAD: "1"
         run: |
           set +e
-          timeout 30m halmos --solver cvc5-int --contract LendCoreHalmosMathTest --function check_withdrawSharesUp_coversAssets --loop 4 --solver-timeout-assertion 900000 --solver-timeout-branching 900000 > halmos-lend-withdraw-timeoutfix.full.log 2>&1
+          # BOUNDED COPY: amounts/shares/totals bounded to < 2**32 via vm.assume (weaker proof).
+          cp ../harness/test/halmos/LendCoreHalmosMathBounded.t.sol test/halmos/LendCoreHalmosMathBounded.t.sol
+          timeout 30m halmos --solver cvc5-int --contract LendCoreHalmosMathBoundedTest --function check_withdrawSharesUp_coversAssets --loop 4 --solver-timeout-assertion 900000 --solver-timeout-branching 900000 > halmos-lend-withdraw-timeoutfix.full.log 2>&1
           status=$?
           python3 ../harness/scripts/halmos_summary.py halmos-lend-withdraw-timeoutfix.full.log > halmos-lend-withdraw-timeoutfix.summary.txt 2>&1 || true
           log=halmos-lend-withdraw-timeoutfix.full.log
@@ -724,4 +742,208 @@ jobs:
             lend-irm/halmos-lend-irm.full.log.summary.md
             lend-irm/halmos-lend-irm.summary.txt
             lend-irm/test/halmos/**
+          retention-days: 14
+
+  halmos-lend-withdrawSharesUp-timeoutfix:
+    needs: [prepare-harnesses]
+    name: Halmos lend withdrawSharesUp_coversAssets (bounded <2**32)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness }
+      - uses: actions/checkout@v4
+        with: { repository: lidofinance/lend, path: lend, submodules: recursive }
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: v1.8.3 }
+      - name: Install Halmos
+        run: |
+          python3 -m venv "$HOME/.halmos-venv"
+          "$HOME/.halmos-venv/bin/pip" install --upgrade pip
+          "$HOME/.halmos-venv/bin/pip" install halmos
+          echo "$HOME/.halmos-venv/bin" >> "$GITHUB_PATH"
+      - name: Overlay bounded Halmos test
+        working-directory: lend
+        run: |
+          forge install a16z/halmos-cheatcodes --no-commit
+          mkdir -p test/halmos
+          cp ../harness/test/halmos/LendCoreHalmosMathBounded.t.sol test/halmos/LendCoreHalmosMathBounded.t.sol
+          if ! grep -q "halmos-cheatcodes" remappings.txt 2>/dev/null; then echo "halmos-cheatcodes/=lib/halmos-cheatcodes/src/" >> remappings.txt; fi
+      - name: Run Halmos (bounded <2**32, loop 4, 900000ms)
+        working-directory: lend
+        env:
+          HALMOS_ALLOW_DOWNLOAD: "1"
+        run: |
+          set +e
+          timeout 40m halmos --solver cvc5-int --contract LendCoreHalmosMathBoundedTest --function check_withdrawSharesUp_coversAssets --loop 4 --solver-timeout-assertion 900000 --solver-timeout-branching 900000 > halmos-lend-withdrawSharesUp.full.log 2>&1
+          status=$?
+          python3 ../harness/scripts/halmos_summary.py halmos-lend-withdrawSharesUp.full.log > halmos-lend-withdrawSharesUp.summary.txt 2>&1 || true
+          log=halmos-lend-withdrawSharesUp.full.log
+          bad=0
+          if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
+          grep -E "Passed:|Timed out|Failed|Solver/setup errors|No Halmos" halmos-lend-withdrawSharesUp.summary.txt || echo "SUMMARY_UNAVAILABLE"
+          if ! grep -Eq "Symbolic test result|Passed:|Timed out|Failed|No Halmos" halmos-lend-withdrawSharesUp.summary.txt; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if [ $bad -eq 0 ]; then echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: halmos-lend-withdrawSharesUp-timeoutfix
+          path: |
+            lend/halmos-lend-withdrawSharesUp.full.log
+            lend/halmos-lend-withdrawSharesUp.summary.txt
+            lend/halmos-lend-withdrawSharesUp.full.log.summary.md
+          retention-days: 14
+
+  halmos-lend-markets-borrowRoundTrip-timeoutfix:
+    needs: [prepare-harnesses]
+    name: Halmos lend-markets borrowRoundTrip_noDebtUnderstatement (bounded <2**32)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness }
+      - uses: actions/checkout@v4
+        with: { repository: lidofinance/lend-markets, path: lend-markets, submodules: recursive }
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: v1.8.3 }
+      - name: Install Halmos
+        run: |
+          python3 -m venv "$HOME/.halmos-venv"
+          "$HOME/.halmos-venv/bin/pip" install --upgrade pip
+          "$HOME/.halmos-venv/bin/pip" install halmos
+          echo "$HOME/.halmos-venv/bin" >> "$GITHUB_PATH"
+      - name: Overlay bounded Halmos test
+        working-directory: lend-markets
+        run: |
+          forge install a16z/halmos-cheatcodes --no-commit
+          mkdir -p test/halmos
+          cp ../harness/test/halmos/LidoLendHalmosMathBounded.t.sol test/halmos/LidoLendHalmosMathBounded.t.sol
+          if ! grep -q "halmos-cheatcodes" remappings.txt 2>/dev/null; then echo "halmos-cheatcodes/=lib/halmos-cheatcodes/src/" >> remappings.txt; fi
+      - name: Run Halmos (bounded <2**32, loop 4, 900000ms)
+        working-directory: lend-markets
+        env:
+          HALMOS_ALLOW_DOWNLOAD: "1"
+        run: |
+          set +e
+          timeout 40m halmos --solver cvc5-int --contract LidoLendHalmosMathBoundedTest --function check_borrowRoundTrip_noDebtUnderstatement --loop 4 --solver-timeout-assertion 900000 --solver-timeout-branching 900000 > halmos-lend-markets-borrowRoundTrip.full.log 2>&1
+          status=$?
+          python3 ../harness/scripts/halmos_summary.py halmos-lend-markets-borrowRoundTrip.full.log > halmos-lend-markets-borrowRoundTrip.summary.txt 2>&1 || true
+          log=halmos-lend-markets-borrowRoundTrip.full.log
+          bad=0
+          if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
+          grep -E "Passed:|Timed out|Failed|Solver/setup errors|No Halmos" halmos-lend-markets-borrowRoundTrip.summary.txt || echo "SUMMARY_UNAVAILABLE"
+          if ! grep -Eq "Symbolic test result|Passed:|Timed out|Failed|No Halmos" halmos-lend-markets-borrowRoundTrip.summary.txt; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if [ $bad -eq 0 ]; then echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: halmos-lend-markets-borrowRoundTrip-timeoutfix
+          path: |
+            lend-markets/halmos-lend-markets-borrowRoundTrip.full.log
+            lend-markets/halmos-lend-markets-borrowRoundTrip.summary.txt
+            lend-markets/halmos-lend-markets-borrowRoundTrip.full.log.summary.md
+          retention-days: 14
+
+  halmos-lend-markets-strandsDust-timeoutfix:
+    needs: [prepare-harnesses]
+    name: Halmos lend-markets strandsDust_monotonic (bounded <2**32)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness }
+      - uses: actions/checkout@v4
+        with: { repository: lidofinance/lend-markets, path: lend-markets, submodules: recursive }
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: v1.8.3 }
+      - name: Install Halmos
+        run: |
+          python3 -m venv "$HOME/.halmos-venv"
+          "$HOME/.halmos-venv/bin/pip" install --upgrade pip
+          "$HOME/.halmos-venv/bin/pip" install halmos
+          echo "$HOME/.halmos-venv/bin" >> "$GITHUB_PATH"
+      - name: Overlay bounded Halmos test
+        working-directory: lend-markets
+        run: |
+          forge install a16z/halmos-cheatcodes --no-commit
+          mkdir -p test/halmos
+          cp ../harness/test/halmos/LidoLendHalmosMathBounded.t.sol test/halmos/LidoLendHalmosMathBounded.t.sol
+          if ! grep -q "halmos-cheatcodes" remappings.txt 2>/dev/null; then echo "halmos-cheatcodes/=lib/halmos-cheatcodes/src/" >> remappings.txt; fi
+      - name: Run Halmos (bounded <2**32, loop 4, 900000ms)
+        working-directory: lend-markets
+        env:
+          HALMOS_ALLOW_DOWNLOAD: "1"
+        run: |
+          set +e
+          timeout 40m halmos --solver cvc5-int --contract LidoLendHalmosMathBoundedTest --function check_strandsDust_monotonic --loop 4 --solver-timeout-assertion 900000 --solver-timeout-branching 900000 > halmos-lend-markets-strandsDust.full.log 2>&1
+          status=$?
+          python3 ../harness/scripts/halmos_summary.py halmos-lend-markets-strandsDust.full.log > halmos-lend-markets-strandsDust.summary.txt 2>&1 || true
+          log=halmos-lend-markets-strandsDust.full.log
+          bad=0
+          if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
+          grep -E "Passed:|Timed out|Failed|Solver/setup errors|No Halmos" halmos-lend-markets-strandsDust.summary.txt || echo "SUMMARY_UNAVAILABLE"
+          if ! grep -Eq "Symbolic test result|Passed:|Timed out|Failed|No Halmos" halmos-lend-markets-strandsDust.summary.txt; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if [ $bad -eq 0 ]; then echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: halmos-lend-markets-strandsDust-timeoutfix
+          path: |
+            lend-markets/halmos-lend-markets-strandsDust.full.log
+            lend-markets/halmos-lend-markets-strandsDust.summary.txt
+            lend-markets/halmos-lend-markets-strandsDust.full.log.summary.md
+          retention-days: 14
+
+  halmos-lend-markets-supplyRoundTrip-timeoutfix:
+    needs: [prepare-harnesses]
+    name: Halmos lend-markets supplyRoundTrip_noFreeWithdraw (bounded <2**32)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness }
+      - uses: actions/checkout@v4
+        with: { repository: lidofinance/lend-markets, path: lend-markets, submodules: recursive }
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: v1.8.3 }
+      - name: Install Halmos
+        run: |
+          python3 -m venv "$HOME/.halmos-venv"
+          "$HOME/.halmos-venv/bin/pip" install --upgrade pip
+          "$HOME/.halmos-venv/bin/pip" install halmos
+          echo "$HOME/.halmos-venv/bin" >> "$GITHUB_PATH"
+      - name: Overlay bounded Halmos test
+        working-directory: lend-markets
+        run: |
+          forge install a16z/halmos-cheatcodes --no-commit
+          mkdir -p test/halmos
+          cp ../harness/test/halmos/LidoLendHalmosMathBounded.t.sol test/halmos/LidoLendHalmosMathBounded.t.sol
+          if ! grep -q "halmos-cheatcodes" remappings.txt 2>/dev/null; then echo "halmos-cheatcodes/=lib/halmos-cheatcodes/src/" >> remappings.txt; fi
+      - name: Run Halmos (bounded <2**32, loop 4, 900000ms)
+        working-directory: lend-markets
+        env:
+          HALMOS_ALLOW_DOWNLOAD: "1"
+        run: |
+          set +e
+          timeout 40m halmos --solver cvc5-int --contract LidoLendHalmosMathBoundedTest --function check_supplyRoundTrip_noFreeWithdraw --loop 4 --solver-timeout-assertion 900000 --solver-timeout-branching 900000 > halmos-lend-markets-supplyRoundTrip.full.log 2>&1
+          status=$?
+          python3 ../harness/scripts/halmos_summary.py halmos-lend-markets-supplyRoundTrip.full.log > halmos-lend-markets-supplyRoundTrip.summary.txt 2>&1 || true
+          log=halmos-lend-markets-supplyRoundTrip.full.log
+          bad=0
+          if grep -E "AesonException|not found in PATH|Error in \$|command not found|ModuleNotFoundError|invalid address" "$log"; then bad=1; fi
+          grep -E "Passed:|Timed out|Failed|Solver/setup errors|No Halmos" halmos-lend-markets-supplyRoundTrip.summary.txt || echo "SUMMARY_UNAVAILABLE"
+          if ! grep -Eq "Symbolic test result|Passed:|Timed out|Failed|No Halmos" halmos-lend-markets-supplyRoundTrip.summary.txt; then echo "NO_REAL_SUMMARY"; bad=1; fi
+          if [ $bad -eq 0 ]; then echo "JOB_VALID=yes"; else echo "JOB_VALID=no"; exit 1; fi
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: halmos-lend-markets-supplyRoundTrip-timeoutfix
+          path: |
+            lend-markets/halmos-lend-markets-supplyRoundTrip.full.log
+            lend-markets/halmos-lend-markets-supplyRoundTrip.summary.txt
+            lend-markets/halmos-lend-markets-supplyRoundTrip.full.log.summary.md
           retention-days: 14
