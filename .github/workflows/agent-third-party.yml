@@ -1,0 +1,261 @@
+name: Agent + third-party (no RPC_URL)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pashov-agent-audit:
+    name: Phase 1 Pashov agent audit (OpenCode headless)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      AGENTROUTER_API_KEY: ${{ secrets.AGENTROUTER_THROWAWAY_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness }
+      - name: Checkout targets (pinned default branches at run time)
+        run: |
+          set -e
+          git clone --depth 1 https://github.com/lidofinance/lend-markets.git targets/lend-markets
+          git clone --depth 1 https://github.com/lidofinance/lend.git targets/lend
+          git clone --depth 1 https://github.com/lidofinance/lend-irm.git targets/lend-irm
+          (cd targets/lend-markets && echo "lend-markets=$(git rev-parse HEAD)")
+          (cd targets/lend && echo "lend=$(git rev-parse HEAD)")
+          (cd targets/lend-irm && echo "lend-irm=$(git rev-parse HEAD)")
+      - name: Install OpenCode (best-effort headless)
+        id: opencode
+        run: |
+          set +e
+          curl -fsSL https://opencode.ai/install | bash >opencode-install.log 2>&1
+          status=$?
+          echo "install_exit=$status" >> opencode-install.status
+          if [ -f "$HOME/.opencode/bin/opencode" ]; then echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"; fi
+          if command -v opencode >/dev/null 2>&1; then echo "installed=true" >> $GITHUB_OUTPUT; opencode --version > opencode-version.txt 2>&1 || true; else echo "installed=false" >> $GITHUB_OUTPUT; fi
+          # do not print logs; artifact only
+          echo "OPENCODE_INSTALL_STATUS=$status"
+          exit 0
+      - name: Configure AgentRouter provider (no key printed)
+        if: steps.opencode.outputs.installed == 'true'
+        run: |
+          set +e
+          mkdir -p "$HOME/.config/opencode"
+          python3 - <<'PY'
+          import json, os, pathlib
+          cfg = {
+            "$schema": "https://opencode.ai/config.json",
+            "provider": {
+              "agentrouter": {
+                "npm": "@ai-sdk/openai-compatible",
+                "name": "AgentRouter",
+                "options": {"baseURL": "https://agentrouter.org/v1", "apiKey": os.environ.get("AGENTROUTER_API_KEY","")},
+                "models": {"gpt-4o-mini": {"name": "gpt-4o-mini"}}
+              }
+            },
+            "model": "agentrouter/gpt-4o-mini"
+          }
+          pathlib.Path(os.path.expanduser("~/.config/opencode/opencode.json")).write_text(json.dumps(cfg))
+          print("CONFIG_WRITTEN")
+          PY
+      - name: Fetch Pashov skills (pinned commit)
+        run: |
+          set +e
+          git clone --depth 1 https://github.com/pashov/skills.git /tmp/pashov-skills >pashov-clone.log 2>&1
+          echo "clone_exit=$?" > pashov-clone.status
+          (cd /tmp/pashov-skills && git rev-parse HEAD > /tmp/pashov-skills.commit)
+          echo "PASHOV_SKILLS_PINNED=$(cat /tmp/pashov-skills.commit)"
+      - name: Run Pashov skills via OpenCode (best-effort, no browser/UI)
+        if: steps.opencode.outputs.installed == 'true'
+        run: |
+          set +e
+          export OPENCODE_CONFIG_CONTENT="$(cat $HOME/.config/opencode/opencode.json)"
+          # Best-effort: OpenCode CLI non-interactive API may differ by version; capture full output as artifact.
+          # We avoid browser/UI and do not select functions interactively.
+          for repo in lend-markets lend lend-irm; do
+            echo "RUN_REPO=$repo"
+            opencode run --help > opencode-run-help.txt 2>&1 || true
+            # Attempt non-interactive run; if unsupported, record SKIP reason.
+            opencode run -m agentrouter/gpt-4o-mini "Use /tmp/pashov-skills/x-ray, /tmp/pashov-skills/solidity-auditor, /tmp/pashov-skills/fizz as instruction sources (read-only). Analyze targets/$repo for Lido-specific changes vs Morpho Blue, focusing on exit paths, collateral limiting/trailing anchor, settlement queue, guardian signals, controllers. Do not open browser/UI. Output findings as markdown with file/line evidence. If a step requires UI, skip it and explain." > "agent-$repo.full.log" 2>&1
+            echo "exit=$?" > "agent-$repo.status"
+            echo "RESULT=COMPLETED_OR_SEE_ARTIFACT"
+          done
+          exit 0
+      - name: Record skip if OpenCode unavailable
+        if: steps.opencode.outputs.installed != 'true'
+        run: |
+          echo "RESULT=SKIP" > agent-skip.txt
+          echo "Reason: OpenCode CLI could not be installed headlessly on runner (see opencode-install.log artifact)." >> agent-skip.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase1-agent-audit
+          path: |
+            opencode-install.*
+            opencode-version.txt
+            opencode-run-help.txt
+            pashov-clone.*
+            agent-*.full.log
+            agent-*.status
+            agent-skip.txt
+          retention-days: 14
+
+  hound:
+    name: Hound (time-boxed, burner key only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OPENAI_API_KEY: ${{ secrets.AGENTROUTER_THROWAWAY_KEY }}
+      OPENAI_BASE_URL: https://agentrouter.org/v1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone targets and hound (pinned)
+        run: |
+          set -e
+          git clone --depth 1 https://github.com/scabench-org/hound.git /tmp/hound
+          (cd /tmp/hound && echo "hound=$(git rev-parse HEAD)" > /tmp/hound.commit)
+          git clone --depth 1 https://github.com/lidofinance/lend-markets.git /tmp/lend-markets
+          echo "HOUND_PINNED=$(cat /tmp/hound.commit)"
+      - name: Run Hound (best-effort)
+        run: |
+          set +e
+          python3 -m pip install -r /tmp/hound/requirements.txt > hound-install.log 2>&1
+          echo "install_exit=$?" > hound-install.status
+          cd /tmp/hound
+          timeout 25m python3 -m hound --help > /tmp/hound-help.txt 2>&1
+          # Hound CLI shape may vary; attempt common invocation, else skip with reason.
+          timeout 20m python3 hound.py project create lend-markets /tmp/lend-markets > /tmp/hound-run.log 2>&1
+          status=$?
+          echo "exit=$status" > /tmp/hound-run.status
+          echo "RESULT=COMPLETED_OR_SEE_ARTIFACT"
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: third-party-hound
+          path: |
+            hound-install.*
+            /tmp/hound.commit
+            /tmp/hound-help.txt
+            /tmp/hound-run.*
+          retention-days: 14
+
+  sc-auditor:
+    name: sc-auditor (compatibility check)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check feasibility
+        run: |
+          set -e
+          cat > sc-auditor.txt <<'EOF'
+          RESULT=SKIP
+          Reason: Archethect/sc-auditor is a Claude Code/Codex skill+MCP workflow (not a standalone headless CLI scanner). It requires a host Claude Code/Codex runtime and MCP tool wiring; running it as an independent GitHub Action job without that host is not supported. See https://github.com/Archethect/sc-auditor and ethereum.org tool listing.
+          EOF
+          cat sc-auditor.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: third-party-sc-auditor
+          path: sc-auditor.txt
+          retention-days: 14
+
+  openaudit:
+    name: OpenAudit (compatibility check / best-effort)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OPENAI_API_KEY: ${{ secrets.AGENTROUTER_THROWAWAY_KEY }}
+      OPENAI_BASE_URL: https://agentrouter.org/v1
+    steps:
+      - name: Attempt tradingstrategy-ai/openaudit (pinned)
+        run: |
+          set +e
+          git clone --depth 1 https://github.com/tradingstrategy-ai/openaudit.git /tmp/openaudit
+          (cd /tmp/openaudit && git rev-parse HEAD > /tmp/openaudit.commit)
+          echo "OPENAUDIT_PINNED=$(cat /tmp/openaudit.commit)"
+          # tradingstrategy-ai/openaudit is a Claude/Codex metaskill, not a standalone scanner binary.
+          # We record incompatibility and do not run untrusted scripts.
+          cat > openaudit.txt <<'EOF'
+          RESULT=SKIP
+          Reason: tradingstrategy-ai/openaudit is a Claude Code/OpenAI Codex metaskill (skill markdown/workflow) rather than a standalone headless scanner. It requires a host agent runtime; no safe standalone CLI entrypoint was identified for unattended GH Actions execution. Pinned repo inspected at runtime (see commit artifact).
+          EOF
+          echo "exit=0" > openaudit.status
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: third-party-openaudit
+          path: |
+            /tmp/openaudit.commit
+            openaudit.txt
+            openaudit.status
+          retention-days: 14
+
+  wake:
+    name: Wake (Phase 0 pick, best-effort)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Wake
+        run: |
+          set +e
+          python3 -m pip install eth-wake > wake-install.log 2>&1
+          echo "install_exit=$?" > wake-install.status
+          wake --help > wake-help.txt 2>&1 || true
+          exit 0
+      - name: Run Wake detect on lend-markets (best-effort)
+        run: |
+          set +e
+          git clone --depth 1 https://github.com/lidofinance/lend-markets.git /tmp/lend-markets
+          cd /tmp/lend-markets
+          timeout 20m wake detect all -o /tmp/wake-detect.txt > /tmp/wake-run.log 2>&1
+          echo "exit=$?" > /tmp/wake-run.status
+          echo "RESULT=COMPLETED_OR_SEE_ARTIFACT"
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: third-party-wake
+          path: |
+            wake-install.*
+            wake-help.txt
+            /tmp/wake-run.*
+            /tmp/wake-detect.txt
+          retention-days: 14
+
+  foundry-invariant:
+    name: Foundry tests/invariants (Phase 0 pick)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness }
+      - uses: actions/checkout@v4
+        with:
+          repository: lidofinance/lend
+          path: lend
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: v1.8.3 }
+      - name: Run existing forge tests (smoke; no custom fuzz campaign added here)
+        working-directory: lend
+        run: |
+          set +e
+          forge test > forge-lend.full.log 2>&1
+          status=$?
+          echo "status=$status" > forge-lend.status
+          # public log: summary only
+          tail -n 20 forge-lend.full.log | sed -n '1,20p'
+          echo "RESULT=SEE_ARTIFACT"
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: third-party-foundry-smoke
+          path: |
+            lend/forge-lend.full.log
+            lend/forge-lend.status
+          retention-days: 14

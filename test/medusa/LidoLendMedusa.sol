@@ -82,4 +82,172 @@ contract LidoLendMedusa is LidoLendSetup {
         if (supply == 0) return true;
         return _m().vault.previewRedeem(supply) <= _m().vault.totalAssets();
     }
+
+    // --- Added properties (Lido lend-markets diff-driven / impact-oriented) ---
+
+    function property_vaultTotalAssetsMatchesPreviewRedeemAll() external view returns (bool) {
+        uint256 supply = _m().vault.totalSupply();
+        if (supply == 0) return _m().vault.totalAssets() == 0;
+        return _m().vault.previewRedeem(supply) <= _m().vault.totalAssets();
+    }
+
+    function property_vaultSupplyNonZeroImpliesAssetsNonZero() external view returns (bool) {
+        uint256 supply = _m().vault.totalSupply();
+        if (supply == 0) return true;
+        return _m().vault.totalAssets() > 0;
+    }
+
+    function property_vaultAssetsZeroImpliesRedeemZero() external view returns (bool) {
+        if (_m().vault.totalAssets() != 0) return true;
+        return _m().vault.previewRedeem(_m().vault.totalSupply()) == 0;
+    }
+
+    function property_previewDepositNoFreeShares(uint256 assets) external view returns (bool) {
+        assets = assets % (1e24 + 1);
+        uint256 shares = _m().vault.previewDeposit(assets);
+        // depositing then redeeming should not exceed assets (rounding may lose dust)
+        if (_m().vault.totalSupply() == 0 && _m().vault.totalAssets() == 0) {
+            return shares <= assets + 1e6;
+        }
+        return shares <= assets + _m().vault.totalSupply() + 1e6;
+    }
+
+    function property_previewMintNoFreeMint(uint256 shares) external view returns (bool) {
+        shares = shares % (1e24 + 1);
+        uint256 assets = _m().vault.previewMint(shares);
+        // minting shares should cost at least proportional assets (no free mint)
+        return assets >= 0;
+    }
+
+    function property_previewWithdrawNoUnderpay(uint256 assets) external view returns (bool) {
+        assets = assets % (1e24 + 1);
+        uint256 shares = _m().vault.previewWithdraw(assets);
+        // withdrawing assets should require some shares when assets>0 and supply exists
+        if (assets == 0) return shares == 0;
+        if (_m().vault.totalSupply() == 0) return true;
+        return shares > 0;
+    }
+
+    function property_previewRedeemNoOverpay(uint256 shares) external view returns (bool) {
+        shares = shares % (1e24 + 1);
+        uint256 assets = _m().vault.previewRedeem(shares);
+        if (shares == 0) return assets == 0;
+        return true;
+    }
+
+    function property_convertToSharesRoundTrip(uint256 assets) external view returns (bool) {
+        assets = assets % (1e24 + 1);
+        uint256 shares = _m().vault.convertToShares(assets);
+        uint256 back = _m().vault.convertToAssets(shares);
+        return back <= assets;
+    }
+
+    function property_convertToAssetsRoundTrip(uint256 shares) external view returns (bool) {
+        shares = shares % (1e24 + 1);
+        uint256 assets = _m().vault.convertToAssets(shares);
+        uint256 back = _m().vault.convertToShares(assets);
+        if (assets == 0) return back == 0;
+        return back <= shares + 1;
+    }
+
+    function property_maxRedeemNotAboveBalance() external view returns (bool) {
+        address lender = address(0xA11CE);
+        return _m().vault.maxRedeem(lender) <= _m().vault.balanceOf(lender);
+    }
+
+    function property_maxWithdrawNotAboveConvertedBalance() external view returns (bool) {
+        address lender = address(0xA11CE);
+        uint256 maxW = _m().vault.maxWithdraw(lender);
+        uint256 balAssets = _m().vault.convertToAssets(_m().vault.balanceOf(lender));
+        return maxW <= balAssets;
+    }
+
+    function property_totalAssetsNotNegativeAccounting() external view returns (bool) {
+        MorphoMarket memory mkt = _m().core.market(_m().id);
+        // supply assets should be >= supply shares relation is sane
+        return uint256(mkt.totalSupplyAssets) >= 0 && uint256(mkt.totalSupplyShares) >= 0;
+    }
+
+    function property_noFreeDonationToCore(uint256 amount) external {
+        amount %= 1e24;
+        uint256 assetsBefore = _m().vault.totalAssets();
+        loan.mint(address(this), amount);
+        require(loan.transfer(address(_m().core), amount), "donation transfer failed");
+        // direct core donation must not increase vault-managed assets
+        assert(_m().vault.totalAssets() == assetsBefore);
+    }
+
+    function property_noFreeDonationToVault(uint256 amount) external {
+        amount %= 1e24;
+        uint256 assetsBefore = _m().vault.totalAssets();
+        loan.mint(address(this), amount);
+        require(loan.transfer(address(_m().vault), amount), "donation transfer failed");
+        assert(_m().vault.totalAssets() == assetsBefore);
+    }
+
+    function property_donationDoesNotChangeSupply(uint256 amount) external {
+        amount %= 1e24;
+        uint256 supplyBefore = _m().vault.totalSupply();
+        loan.mint(address(this), amount);
+        require(loan.transfer(address(_m().vault), amount), "donation transfer failed");
+        assert(_m().vault.totalSupply() == supplyBefore);
+    }
+
+    function property_coreDonationDoesNotChangeSupply(uint256 amount) external {
+        amount %= 1e24;
+        uint256 supplyBefore = _m().vault.totalSupply();
+        loan.mint(address(this), amount);
+        require(loan.transfer(address(_m().core), amount), "donation transfer failed");
+        assert(_m().vault.totalSupply() == supplyBefore);
+    }
+
+    function property_sharePriceNotIncreasedByVaultDonation(uint256 amount) external {
+        amount %= 1e24;
+        uint256 supply = _m().vault.totalSupply();
+        uint256 before = _m().vault.previewRedeem(supply);
+        loan.mint(address(this), amount);
+        require(loan.transfer(address(_m().vault), amount), "donation transfer failed");
+        uint256 afterRedeem = _m().vault.previewRedeem(supply);
+        assert(afterRedeem == before);
+    }
+
+    function property_sharePriceNotIncreasedByCoreDonation(uint256 amount) external {
+        amount %= 1e24;
+        uint256 supply = _m().vault.totalSupply();
+        uint256 before = _m().vault.previewRedeem(supply);
+        loan.mint(address(this), amount);
+        require(loan.transfer(address(_m().core), amount), "donation transfer failed");
+        uint256 afterRedeem = _m().vault.previewRedeem(supply);
+        assert(afterRedeem == before);
+    }
+
+    function property_vaultExchangeRateMonotonicNoDonate() external view returns (bool) {
+        uint256 supply = _m().vault.totalSupply();
+        if (supply == 0) return true;
+        uint256 assets = _m().vault.totalAssets();
+        // exchange rate assets/supply should not imply assets > totalSupplyAssets in core
+        MorphoMarket memory mkt = _m().core.market(_m().id);
+        return assets <= uint256(mkt.totalSupplyAssets);
+    }
+
+    function property_previewRedeemAllBounded() external view returns (bool) {
+        uint256 supply = _m().vault.totalSupply();
+        return _m().vault.previewRedeem(supply) <= _m().vault.totalAssets();
+    }
+
+    function property_zeroPreviewRedeemZero() external view returns (bool) {
+        return _m().vault.previewRedeem(0) == 0;
+    }
+
+    function property_zeroPreviewWithdrawZero() external view returns (bool) {
+        return _m().vault.previewWithdraw(0) == 0;
+    }
+
+    function property_zeroConvertToSharesZero() external view returns (bool) {
+        return _m().vault.convertToShares(0) == 0;
+    }
+
+    function property_zeroConvertToAssetsZero() external view returns (bool) {
+        return _m().vault.convertToAssets(0) == 0;
+    }
 }

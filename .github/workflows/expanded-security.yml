@@ -1,0 +1,575 @@
+name: Expanded security (Medusa+Echidna+Halmos)
+
+on:
+  workflow_dispatch:
+    inputs:
+      fuzz_seconds:
+        description: Fuzz timeout per Medusa/Echidna job (seconds)
+        required: false
+        default: "7200"
+
+permissions:
+  contents: read
+
+jobs:
+  prepare-harnesses:
+    name: Prepare generated harnesses (Phase 2 gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: generated-harnesses }
+      - name: Validate harness files exist
+        run: |
+          set -e
+          ls -la test/medusa test/halmos
+          echo "HARNESS_READY=1"
+
+  medusa-lend-markets:
+    needs: [prepare-harnesses]
+    name: Medusa lend-markets
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness }
+      - uses: actions/checkout@v4
+        with:
+          repository: lidofinance/lend-markets
+          path: lend-markets
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: v1.8.3 }
+      - name: Install Medusa
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -L "https://github.com/crytic/medusa/releases/download/v1.5.1/medusa-linux-x64.tar.gz" -o /tmp/medusa.tar.gz
+          tar -xzf /tmp/medusa.tar.gz -C /tmp
+          MEDUSA_BIN="$(find /tmp -type f -name medusa | head -n 1)"
+          chmod +x "$MEDUSA_BIN" && mv "$MEDUSA_BIN" "$HOME/.local/bin/medusa"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install crytic-compile
+        run: |
+          python3 -m venv "$HOME/.medusa-venv"
+          "$HOME/.medusa-venv/bin/pip" install --upgrade pip
+          "$HOME/.medusa-venv/bin/pip" install "crytic-compile==0.4.2"
+          echo "$HOME/.medusa-venv/bin" >> "$GITHUB_PATH"
+      - name: Overlay harness
+        run: |
+          mkdir -p lend-markets/test/medusa
+          cp harness/test/medusa/LidoLendMedusa.sol lend-markets/test/medusa/LidoLendMedusa.sol
+          cat > lend-markets/medusa.json <<'JSON'
+          {"fuzzing":{"workers":1,"workerResetLimit":50,"timeout":7200,"testLimit":0,"shrinkLimit":5000,"callSequenceLength":100,"corpusDirectory":"medusa-corpus","coverageEnabled":true,"targetContracts":["LidoLendMedusa"],"constructorArgs":{},"deployerAddress":"0x30000","senderAddresses":["0x10000","0x20000","0x30000"],"blockNumberDelayMax":60480,"blockTimestampDelayMax":604800,"transactionGasLimit":12500000,"testing":{"stopOnFailedTest":false,"stopOnFailedContractMatching":false,"testAllContracts":false,"traceAll":false,"assertionTesting":{"enabled":true,"testViewMethods":true,"panicCodeConfig":{"failOnCompilerInsertedPanic":false,"failOnAssertion":true,"failOnArithmeticUnderflow":true,"failOnDivideByZero":true,"failOnEnumTypeConversionOutOfBounds":true,"failOnIncorrectStorageAccess":true,"failOnPopEmptyArray":true,"failOnOutOfBoundsArrayAccess":true,"failOnAllocateTooMuchMemory":true,"failOnCallUninitializedVariable":true}},"propertyTesting":{"enabled":true,"testPrefixes":["property_"]},"optimizationTesting":{"enabled":false,"testPrefixes":["optimize_"]}}},"compilation":{"platform":"crytic-compile","platformConfig":{"target":".","solcVersion":"","exportDirectory":"","args":["--compile-force-framework","foundry","--foundry-compile-all","--foundry-out-directory","out"]}},"logging":{"level":"info","logDirectory":""}}
+          JSON
+      - name: Build target
+        working-directory: lend-markets
+        run: |
+          forge build test/medusa/LidoLendMedusa.sol --build-info --force
+          python3 - <<'PY'
+          import json, pathlib
+          infos = sorted(pathlib.Path('out/build-info').glob('*.json'), key=lambda p: p.stat().st_mtime, reverse=True)
+          data = json.loads(infos[0].read_text())
+          infos[0].with_name(infos[0].stem + '.output.json').write_text(json.dumps(data['output']))
+          PY
+      - name: Run Medusa (output redacted to artifact)
+        working-directory: lend-markets
+        env:
+          FUZZ_SECONDS: ${{ github.event.inputs.fuzz_seconds || '7200' }}
+        run: |
+          set +e
+          medusa fuzz --config medusa.json --timeout "$FUZZ_SECONDS" --no-color > medusa-lend-markets.full.log 2>&1
+          status=$?
+          echo "status=$status" > medusa-lend-markets.status
+          # Public log: PASS/FAIL only (no counterexample details)
+          if grep -q "FAILED" medusa-lend-markets.full.log; then echo "RESULT=FAIL"; else echo "RESULT=PASS_OR_NOFAIL"; fi
+          echo "exit_code=$status"
+          exit 0
+      - name: Upload artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: medusa-lend-markets
+          path: |
+            lend-markets/medusa-lend-markets.full.log
+            lend-markets/medusa-lend-markets.status
+            lend-markets/medusa-corpus/**
+            lend-markets/test/medusa/**
+          retention-days: 14
+
+  medusa-lend:
+    needs: [prepare-harnesses]
+    name: Medusa lend
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness }
+      - uses: actions/checkout@v4
+        with:
+          repository: lidofinance/lend
+          path: lend
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: v1.8.3 }
+      - name: Install Medusa
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -L "https://github.com/crytic/medusa/releases/download/v1.5.1/medusa-linux-x64.tar.gz" -o /tmp/medusa.tar.gz
+          tar -xzf /tmp/medusa.tar.gz -C /tmp
+          MEDUSA_BIN="$(find /tmp -type f -name medusa | head -n 1)"
+          chmod +x "$MEDUSA_BIN" && mv "$MEDUSA_BIN" "$HOME/.local/bin/medusa"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install crytic-compile
+        run: |
+          python3 -m venv "$HOME/.medusa-venv"
+          "$HOME/.medusa-venv/bin/pip" install --upgrade pip
+          "$HOME/.medusa-venv/bin/pip" install "crytic-compile==0.4.2"
+          echo "$HOME/.medusa-venv/bin" >> "$GITHUB_PATH"
+      - name: Overlay harness
+        run: |
+          mkdir -p lend/test/medusa
+          cp harness/medusa-lend.json lend/medusa.json
+          cp harness/test/medusa/LendCoreMedusa.sol lend/test/medusa/LendCoreMedusa.sol
+      - name: Build target
+        working-directory: lend
+        run: |
+          forge build test/medusa/LendCoreMedusa.sol --build-info --force
+          python3 - <<'PY'
+          import json, pathlib
+          infos = sorted(pathlib.Path('out/build-info').glob('*.json'), key=lambda p: p.stat().st_mtime, reverse=True)
+          data = json.loads(infos[0].read_text())
+          infos[0].with_name(infos[0].stem + '.output.json').write_text(json.dumps(data['output']))
+          PY
+      - name: Run Medusa (output redacted to artifact)
+        working-directory: lend
+        env:
+          FUZZ_SECONDS: ${{ github.event.inputs.fuzz_seconds || '7200' }}
+        run: |
+          set +e
+          medusa fuzz --config medusa.json --timeout "$FUZZ_SECONDS" --no-color > medusa-lend.full.log 2>&1
+          status=$?
+          echo "status=$status" > medusa-lend.status
+          if grep -q "FAILED" medusa-lend.full.log; then echo "RESULT=FAIL"; else echo "RESULT=PASS_OR_NOFAIL"; fi
+          echo "exit_code=$status"
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: medusa-lend
+          path: |
+            lend/medusa-lend.full.log
+            lend/medusa-lend.status
+            lend/medusa-corpus/**
+            lend/test/medusa/**
+          retention-days: 14
+
+  medusa-lend-irm:
+    needs: [prepare-harnesses]
+    name: Medusa lend-irm
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness }
+      - uses: actions/checkout@v4
+        with:
+          repository: lidofinance/lend-irm
+          path: lend-irm
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: v1.8.3 }
+      - name: Install Medusa
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -L "https://github.com/crytic/medusa/releases/download/v1.5.1/medusa-linux-x64.tar.gz" -o /tmp/medusa.tar.gz
+          tar -xzf /tmp/medusa.tar.gz -C /tmp
+          MEDUSA_BIN="$(find /tmp -type f -name medusa | head -n 1)"
+          chmod +x "$MEDUSA_BIN" && mv "$MEDUSA_BIN" "$HOME/.local/bin/medusa"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install crytic-compile
+        run: |
+          python3 -m venv "$HOME/.medusa-venv"
+          "$HOME/.medusa-venv/bin/pip" install --upgrade pip
+          "$HOME/.medusa-venv/bin/pip" install "crytic-compile==0.4.2"
+          echo "$HOME/.medusa-venv/bin" >> "$GITHUB_PATH"
+      - name: Overlay harness
+        run: |
+          mkdir -p lend-irm/test/medusa
+          cp harness/medusa-lend-irm.json lend-irm/medusa.json
+          cp harness/test/medusa/LendIrmMedusa.sol lend-irm/test/medusa/LendIrmMedusa.sol
+      - name: Build target
+        working-directory: lend-irm
+        run: |
+          forge build test/medusa/LendIrmMedusa.sol --build-info --force
+          python3 - <<'PY'
+          import json, pathlib
+          infos = sorted(pathlib.Path('out/build-info').glob('*.json'), key=lambda p: p.stat().st_mtime, reverse=True)
+          data = json.loads(infos[0].read_text())
+          infos[0].with_name(infos[0].stem + '.output.json').write_text(json.dumps(data['output']))
+          PY
+      - name: Run Medusa (output redacted to artifact)
+        working-directory: lend-irm
+        env:
+          FUZZ_SECONDS: ${{ github.event.inputs.fuzz_seconds || '7200' }}
+        run: |
+          set +e
+          medusa fuzz --config medusa.json --timeout "$FUZZ_SECONDS" --no-color > medusa-lend-irm.full.log 2>&1
+          status=$?
+          echo "status=$status" > medusa-lend-irm.status
+          if grep -q "FAILED" medusa-lend-irm.full.log; then echo "RESULT=FAIL"; else echo "RESULT=PASS_OR_NOFAIL"; fi
+          echo "exit_code=$status"
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: medusa-lend-irm
+          path: |
+            lend-irm/medusa-lend-irm.full.log
+            lend-irm/medusa-lend-irm.status
+            lend-irm/medusa-corpus/**
+            lend-irm/test/medusa/**
+          retention-days: 14
+
+  echidna-lend-markets:
+    needs: [prepare-harnesses]
+    name: Echidna lend-markets
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness }
+      - uses: actions/checkout@v4
+        with:
+          repository: lidofinance/lend-markets
+          path: lend-markets
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: v1.8.3 }
+      - name: Install Echidna
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -L "https://github.com/crytic/echidna/releases/download/v2.2.7/echidna-2.2.7-x86_64-linux.tar.gz" -o /tmp/echidna.tar.gz
+          tar -xzf /tmp/echidna.tar.gz -C /tmp
+          ECHIDNA_BIN="$(find /tmp -type f -name echidna | head -n 1)"
+          chmod +x "$ECHIDNA_BIN" && mv "$ECHIDNA_BIN" "$HOME/.local/bin/echidna"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Overlay harness
+        run: |
+          mkdir -p lend-markets/test/medusa
+          cp harness/test/medusa/LidoLendMedusa.sol lend-markets/test/medusa/LidoLendMedusa.sol
+          cat > lend-markets/echidna.yaml <<'YAML'
+          testMode: assertion
+          testLimit: 1000000000
+          seqLen: 100
+          shrinkLimit: 5000
+          corpusDir: echidna-corpus
+          coverage: true
+          cryticArgs: ["--compile-force-framework","foundry","--foundry-compile-all","--foundry-out-directory","out"]
+          deployContracts: [["LidoLendMedusa","0x30000"]]
+          filterFunctions: []
+          YAML
+      - name: Build target
+        working-directory: lend-markets
+        run: forge build test/medusa/LidoLendMedusa.sol --force
+      - name: Run Echidna (output redacted to artifact)
+        working-directory: lend-markets
+        env:
+          FUZZ_SECONDS: ${{ github.event.inputs.fuzz_seconds || '7200' }}
+        run: |
+          set +e
+          timeout "${FUZZ_SECONDS}s" echidna . --contract LidoLendMedusa --config echidna.yaml > echidna-lend-markets.full.log 2>&1
+          status=$?
+          echo "status=$status" > echidna-lend-markets.status
+          if grep -E "failed!|ASSERTION" echidna-lend-markets.full.log | grep -q "failed"; then echo "RESULT=FAIL"; else echo "RESULT=PASS_OR_NOFAIL"; fi
+          echo "exit_code=$status"
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: echidna-lend-markets
+          path: |
+            lend-markets/echidna-lend-markets.full.log
+            lend-markets/echidna-lend-markets.status
+            lend-markets/echidna-corpus/**
+            lend-markets/test/medusa/**
+          retention-days: 14
+
+  echidna-lend:
+    needs: [prepare-harnesses]
+    name: Echidna lend
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness }
+      - uses: actions/checkout@v4
+        with:
+          repository: lidofinance/lend
+          path: lend
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: v1.8.3 }
+      - name: Install Echidna
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -L "https://github.com/crytic/echidna/releases/download/v2.2.7/echidna-2.2.7-x86_64-linux.tar.gz" -o /tmp/echidna.tar.gz
+          tar -xzf /tmp/echidna.tar.gz -C /tmp
+          ECHIDNA_BIN="$(find /tmp -type f -name echidna | head -n 1)"
+          chmod +x "$ECHIDNA_BIN" && mv "$ECHIDNA_BIN" "$HOME/.local/bin/echidna"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Overlay harness
+        run: |
+          mkdir -p lend/test/medusa
+          cp harness/test/medusa/LendCoreMedusa.sol lend/test/medusa/LendCoreMedusa.sol
+          cat > lend/echidna.yaml <<'YAML'
+          testMode: assertion
+          testLimit: 1000000000
+          seqLen: 100
+          shrinkLimit: 5000
+          corpusDir: echidna-corpus
+          coverage: true
+          cryticArgs: ["--compile-force-framework","foundry","--foundry-compile-all","--foundry-out-directory","out"]
+          deployContracts: [["LendCoreMedusa","0x30000"]]
+          YAML
+      - name: Build target
+        working-directory: lend
+        run: forge build test/medusa/LendCoreMedusa.sol --force
+      - name: Run Echidna (output redacted to artifact)
+        working-directory: lend
+        env:
+          FUZZ_SECONDS: ${{ github.event.inputs.fuzz_seconds || '7200' }}
+        run: |
+          set +e
+          timeout "${FUZZ_SECONDS}s" echidna . --contract LendCoreMedusa --config echidna.yaml > echidna-lend.full.log 2>&1
+          status=$?
+          echo "status=$status" > echidna-lend.status
+          if grep -E "failed!" echidna-lend.full.log | grep -q "failed!"; then echo "RESULT=FAIL"; else echo "RESULT=PASS_OR_NOFAIL"; fi
+          echo "exit_code=$status"
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: echidna-lend
+          path: |
+            lend/echidna-lend.full.log
+            lend/echidna-lend.status
+            lend/echidna-corpus/**
+            lend/test/medusa/**
+          retention-days: 14
+
+  echidna-lend-irm:
+    needs: [prepare-harnesses]
+    name: Echidna lend-irm
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness }
+      - uses: actions/checkout@v4
+        with:
+          repository: lidofinance/lend-irm
+          path: lend-irm
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: v1.8.3 }
+      - name: Install Echidna
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -L "https://github.com/crytic/echidna/releases/download/v2.2.7/echidna-2.2.7-x86_64-linux.tar.gz" -o /tmp/echidna.tar.gz
+          tar -xzf /tmp/echidna.tar.gz -C /tmp
+          ECHIDNA_BIN="$(find /tmp -type f -name echidna | head -n 1)"
+          chmod +x "$ECHIDNA_BIN" && mv "$ECHIDNA_BIN" "$HOME/.local/bin/echidna"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Overlay harness
+        run: |
+          mkdir -p lend-irm/test/medusa
+          cp harness/test/medusa/LendIrmMedusa.sol lend-irm/test/medusa/LendIrmMedusa.sol
+          cat > lend-irm/echidna.yaml <<'YAML'
+          testMode: assertion
+          testLimit: 1000000000
+          seqLen: 100
+          shrinkLimit: 5000
+          corpusDir: echidna-corpus
+          coverage: true
+          cryticArgs: ["--compile-force-framework","foundry","--foundry-compile-all","--foundry-out-directory","out"]
+          deployContracts: [["LendIrmMedusa","0x30000"]]
+          YAML
+      - name: Build target
+        working-directory: lend-irm
+        run: forge build test/medusa/LendIrmMedusa.sol --force
+      - name: Run Echidna (output redacted to artifact)
+        working-directory: lend-irm
+        env:
+          FUZZ_SECONDS: ${{ github.event.inputs.fuzz_seconds || '7200' }}
+        run: |
+          set +e
+          timeout "${FUZZ_SECONDS}s" echidna . --contract LendIrmMedusa --config echidna.yaml > echidna-lend-irm.full.log 2>&1
+          status=$?
+          echo "status=$status" > echidna-lend-irm.status
+          if grep -E "failed!" echidna-lend-irm.full.log | grep -q "failed!"; then echo "RESULT=FAIL"; else echo "RESULT=PASS_OR_NOFAIL"; fi
+          echo "exit_code=$status"
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: echidna-lend-irm
+          path: |
+            lend-irm/echidna-lend-irm.full.log
+            lend-irm/echidna-lend-irm.status
+            lend-irm/echidna-corpus/**
+            lend-irm/test/medusa/**
+          retention-days: 14
+
+  halmos-lend-markets:
+    needs: [prepare-harnesses]
+    name: Halmos lend-markets (new math + retries)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness }
+      - uses: actions/checkout@v4
+        with:
+          repository: lidofinance/lend-markets
+          path: lend-markets
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: v1.8.3 }
+      - name: Install Halmos
+        run: |
+          python3 -m venv "$HOME/.halmos-venv"
+          "$HOME/.halmos-venv/bin/pip" install --upgrade pip
+          "$HOME/.halmos-venv/bin/pip" install halmos
+          echo "$HOME/.halmos-venv/bin" >> "$GITHUB_PATH"
+      - name: Overlay Halmos test
+        working-directory: lend-markets
+        run: |
+          forge install a16z/halmos-cheatcodes --no-commit
+          mkdir -p test/halmos
+          cp ../harness/test/halmos/LidoLendHalmosMath.t.sol test/halmos/LidoLendHalmosMath.t.sol
+          if ! grep -q "halmos-cheatcodes" remappings.txt 2>/dev/null; then echo "halmos-cheatcodes/=lib/halmos-cheatcodes/src/" >> remappings.txt; fi
+      - name: Run Halmos (redacted log)
+        working-directory: lend-markets
+        env:
+          HALMOS_ALLOW_DOWNLOAD: "1"
+        run: |
+          set +e
+          timeout 100m halmos --solver cvc5-int --contract LidoLendHalmosMathTest --loop 4 --solver-timeout-assertion 120000 --solver-timeout-branching 120000 > halmos-lend-markets.full.log 2>&1
+          status=$?
+          python3 ../harness/scripts/halmos_summary.py halmos-lend-markets.full.log > halmos-lend-markets.summary.txt 2>&1 || true
+          # Public log: only PASS/FAIL/summary counts
+          grep -E "Passed:|Timed out|Failed|Solver/setup errors|No Halmos" halmos-lend-markets.summary.txt || echo "SUMMARY_UNAVAILABLE"
+          echo "exit_code=$status"
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: halmos-lend-markets
+          path: |
+            lend-markets/halmos-lend-markets.full.log
+            lend-markets/halmos-lend-markets.full.log.summary.md
+            lend-markets/halmos-lend-markets.summary.txt
+            lend-markets/test/halmos/**
+          retention-days: 14
+
+  halmos-lend:
+    needs: [prepare-harnesses]
+    name: Halmos lend
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness }
+      - uses: actions/checkout@v4
+        with:
+          repository: lidofinance/lend
+          path: lend
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: v1.8.3 }
+      - name: Install Halmos
+        run: |
+          python3 -m venv "$HOME/.halmos-venv"
+          "$HOME/.halmos-venv/bin/pip" install --upgrade pip
+          "$HOME/.halmos-venv/bin/pip" install halmos
+          echo "$HOME/.halmos-venv/bin" >> "$GITHUB_PATH"
+      - name: Overlay Halmos test
+        working-directory: lend
+        run: |
+          forge install a16z/halmos-cheatcodes --no-commit
+          mkdir -p test/halmos
+          cp ../harness/test/halmos/LendCoreHalmosMath.t.sol test/halmos/LendCoreHalmosMath.t.sol
+          if ! grep -q "halmos-cheatcodes" remappings.txt 2>/dev/null; then echo "halmos-cheatcodes/=lib/halmos-cheatcodes/src/" >> remappings.txt; fi
+      - name: Run Halmos (redacted log)
+        working-directory: lend
+        env:
+          HALMOS_ALLOW_DOWNLOAD: "1"
+        run: |
+          set +e
+          timeout 100m halmos --solver cvc5-int --contract LendCoreHalmosMathTest --loop 3 --solver-timeout-assertion 60000 --solver-timeout-branching 60000 > halmos-lend.full.log 2>&1
+          status=$?
+          python3 ../harness/scripts/halmos_summary.py halmos-lend.full.log > halmos-lend.summary.txt 2>&1 || true
+          grep -E "Passed:|Timed out|Failed|Solver/setup errors|No Halmos" halmos-lend.summary.txt || echo "SUMMARY_UNAVAILABLE"
+          echo "exit_code=$status"
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: halmos-lend
+          path: |
+            lend/halmos-lend.full.log
+            lend/halmos-lend.full.log.summary.md
+            lend/halmos-lend.summary.txt
+            lend/test/halmos/**
+          retention-days: 14
+
+  halmos-lend-irm:
+    needs: [prepare-harnesses]
+    name: Halmos lend-irm
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness }
+      - uses: actions/checkout@v4
+        with:
+          repository: lidofinance/lend-irm
+          path: lend-irm
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
+        with: { version: v1.8.3 }
+      - name: Install Halmos
+        run: |
+          python3 -m venv "$HOME/.halmos-venv"
+          "$HOME/.halmos-venv/bin/pip" install --upgrade pip
+          "$HOME/.halmos-venv/bin/pip" install halmos
+          echo "$HOME/.halmos-venv/bin" >> "$GITHUB_PATH"
+      - name: Overlay Halmos test
+        working-directory: lend-irm
+        run: |
+          forge install a16z/halmos-cheatcodes --no-commit
+          mkdir -p test/halmos
+          cp ../harness/test/halmos/LendIrmHalmos.t.sol test/halmos/LendIrmHalmos.t.sol
+          if ! grep -q "halmos-cheatcodes" remappings.txt 2>/dev/null; then echo "halmos-cheatcodes/=lib/halmos-cheatcodes/src/" >> remappings.txt; fi
+      - name: Run Halmos (redacted log)
+        working-directory: lend-irm
+        env:
+          HALMOS_ALLOW_DOWNLOAD: "1"
+        run: |
+          set +e
+          timeout 100m halmos --solver cvc5-int --contract LendIrmHalmosTest --loop 3 --solver-timeout-assertion 60000 --solver-timeout-branching 60000 > halmos-lend-irm.full.log 2>&1
+          status=$?
+          python3 ../harness/scripts/halmos_summary.py halmos-lend-irm.full.log > halmos-lend-irm.summary.txt 2>&1 || true
+          grep -E "Passed:|Timed out|Failed|Solver/setup errors|No Halmos" halmos-lend-irm.summary.txt || echo "SUMMARY_UNAVAILABLE"
+          echo "exit_code=$status"
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: halmos-lend-irm
+          path: |
+            lend-irm/halmos-lend-irm.full.log
+            lend-irm/halmos-lend-irm.full.log.summary.md
+            lend-irm/halmos-lend-irm.summary.txt
+            lend-irm/test/halmos/**
+          retention-days: 14
