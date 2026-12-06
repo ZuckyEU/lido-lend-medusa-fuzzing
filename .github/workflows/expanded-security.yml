@@ -265,8 +265,6 @@ jobs:
           corpusDir: echidna-corpus
           coverage: true
           cryticArgs: ["--compile-force-framework","foundry","--foundry-compile-all","--foundry-out-directory","out"]
-          deployContracts: [["LidoLendMedusa","0x30000"]]
-          filterFunctions: []
           YAML
       - name: Build target
         working-directory: lend-markets
@@ -329,7 +327,6 @@ jobs:
           corpusDir: echidna-corpus
           coverage: true
           cryticArgs: ["--compile-force-framework","foundry","--foundry-compile-all","--foundry-out-directory","out"]
-          deployContracts: [["LendCoreMedusa","0x30000"]]
           YAML
       - name: Build target
         working-directory: lend
@@ -392,7 +389,6 @@ jobs:
           corpusDir: echidna-corpus
           coverage: true
           cryticArgs: ["--compile-force-framework","foundry","--foundry-compile-all","--foundry-out-directory","out"]
-          deployContracts: [["LendIrmMedusa","0x30000"]]
           YAML
       - name: Build target
         working-directory: lend-irm
